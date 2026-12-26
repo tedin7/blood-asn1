@@ -1,0 +1,11 @@
+/// Exported WebAssembly and C ABI entry points over pure `asn1`.
+Package {
+    name: "wasm_asn1"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "asn1" }
+    ]
+    ffi: Ffi { symbols: ["asn1_*"] }
+}

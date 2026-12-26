@@ -1,0 +1,41 @@
+namespace asn1
+
+/// Errors returned by ASN.1 DER/BER, Base64, PEM, CMS/PKCS#7, and X.509 operations.
+pub enum Asn1Error {
+    InputTooLarge { len: u64, limit: u64 }
+    UnexpectedEof { at: u64 }
+    InvalidTag { at: u64, detail: str }
+    InvalidLength { at: u64, detail: str }
+    MaxDepthExceeded { at: u64, limit: u64 }
+    MaxUnwrapDepthExceeded { limit: u64 }
+    UnexpectedTag { at: u64, expected: u8, got: u8 }
+    MalformedValue { at: u64, detail: str }
+    IntegerOverflow { at: u64 }
+    InvalidBase64 { at: u64, detail: str }
+    InvalidPem { detail: str }
+    NotSignedData { oid: str }
+    MissingField { name: str }
+    Unsupported { detail: str }
+    TrailingData { at: u64 }
+}
+
+/// Human-readable diagnostic string for an `Asn1Error`.
+pub fn error_message(err: Asn1Error) -> str {
+    match err {
+        .InputTooLarge { len, limit } => "input too large: $len bytes (limit $limit)"
+        .UnexpectedEof { at } => "unexpected end of input at offset $at"
+        .InvalidTag { at, detail } => "invalid tag at offset $at: $detail"
+        .InvalidLength { at, detail } => "invalid length at offset $at: $detail"
+        .MaxDepthExceeded { at, limit } => "nesting depth limit $limit exceeded at offset $at"
+        .MaxUnwrapDepthExceeded { limit } => "nested CMS unwrap depth limit $limit exceeded"
+        .UnexpectedTag { at, expected, got } => "unexpected tag at offset $at: expected $expected, got $got"
+        .MalformedValue { at, detail } => "malformed value at offset $at: $detail"
+        .IntegerOverflow { at } => "integer overflow at offset $at"
+        .InvalidBase64 { at, detail } => "invalid Base64 at offset $at: $detail"
+        .InvalidPem { detail } => "invalid PEM: $detail"
+        .NotSignedData { oid } => "content type is not CMS SignedData: $oid"
+        .MissingField { name } => "missing required field: $name"
+        .Unsupported { detail } => "unsupported construct: $detail"
+        .TrailingData { at } => "unexpected trailing data at offset $at"
+    }
+}

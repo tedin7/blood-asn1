@@ -1,0 +1,34 @@
+namespace wasm_asn1
+
+test "wasm_abi_roundtrip_and_errors" {
+    assert(c_abi_version() == 1)
+
+    let raw = std.bytes.of_str("foobar")
+    let out: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let n = c_base64_encode(raw, mut out)
+    assert(n == 8)
+    let dec: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0]
+    let dn = c_base64_decode(out[0..8], mut dec)
+    assert(dn == 6)
+    assert(std.text.from_utf8_slice(dec[0..6])? == "foobar")
+
+    // Buffer too small returns -2
+    let tiny: Vec<u8> = [0, 0]
+    assert(c_base64_encode(raw, mut tiny) == STATUS_BUFFER_TOO_SMALL)
+
+    // OID decoding: 1.2.840.113549.1.7.2
+    let oid_bytes: Vec<u8> = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02]
+    let oid_out: Vec<u8> = []
+    for i in 0..32 { oid_out.push(0) }
+    let on = c_decode_oid(oid_bytes, mut oid_out)
+    assert(on > 0)
+    assert(std.text.from_utf8_slice(oid_out[0..on.to_u64()])? == "1.2.840.113549.1.7.2")
+
+    // Format detection
+    let der: Vec<u8> = [0x30, 0x03, 0x02, 0x01, 0x01]
+    assert(c_detect_format(der) == 0)
+    assert(c_detect_format(out[0..8]) == 1)
+
+    // Malformed X.509 returns negative error status
+    assert(c_inspect_x509_json(der, mut oid_out) == STATUS_MALFORMED)
+}

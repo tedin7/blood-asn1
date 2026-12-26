@@ -1,0 +1,381 @@
+/// X.509 v3 certificate structural parser and inspector (RFC 5280).
+///
+/// SECURITY DISCLAIMER: Structural parsing and inspection only.
+/// This module does NOT perform cryptographic signature verification,
+/// certificate chain validation, trust-anchor checks, or live OCSP/CRL
+/// revocation checks.
+namespace asn1
+
+/// A single Relative Distinguished Name (RDN) attribute entry.
+pub struct RdnEntry {
+    pub oid: str
+    pub value: str
+}
+
+/// Parsed X.500 Distinguished Name (Issuer or Subject).
+pub struct DistinguishedName {
+    pub cn: str
+    pub o: str
+    pub ou: str
+    pub c: str
+    /// `serialNumber` (`2.5.4.5`) — commonly holds Codice Fiscale / TIN in Italian/eIDAS certs.
+    pub serial_number: str
+    pub given_name: str
+    pub surname: str
+    pub organization_identifier: str
+    pub email: str
+    pub entries: Vec<RdnEntry>
+}
+
+/// Certificate validity window formatted as ISO-8601 strings.
+pub struct Validity {
+    pub not_before: str
+    pub not_after: str
+}
+
+/// DNS names and RFC 822 email addresses extracted from SubjectAltName (`2.5.29.17`).
+pub struct SubjectAltName {
+    pub dns: Vec<str>
+    pub emails: Vec<str>
+}
+
+/// Structurally parsed X.509 certificate metadata.
+/// Does NOT imply cryptographic validity or trustworthiness.
+pub struct X509Cert {
+    /// Human version number: `1`, `2`, or `3` (ASN.1 wire value + 1).
+    pub version: u8
+    /// Lowercase hexadecimal serial number.
+    pub serial_hex: str
+    /// Signature algorithm OID from `Certificate.signatureAlgorithm`.
+    pub signature_algorithm_oid: str
+    pub issuer: DistinguishedName
+    pub validity: Validity
+    pub subject: DistinguishedName
+    /// Public key algorithm OID from `TBSCertificate.subjectPublicKeyInfo.algorithm`.
+    pub subject_public_key_algorithm_oid: str
+    pub subject_alt_name: SubjectAltName
+    /// Raw DER bytes of the certificate.
+    pub raw_der: Vec<u8>
+}
+
+priv const OID_SAN: str = "2.5.29.17"
+
+priv fn empty_dn() -> DistinguishedName {
+    DistinguishedName {
+        cn: "",
+        o: "",
+        ou: "",
+        c: "",
+        serial_number: "",
+        given_name: "",
+        surname: "",
+        organization_identifier: "",
+        email: "",
+        entries: [],
+    }
+}
+
+/// Parses an ASN.1 AlgorithmIdentifier SEQUENCE and returns its algorithm OID.
+priv fn parse_algorithm_oid(data: [u8], seq: Tlv, depth: u64) -> str fails { Asn1Error } {
+    if seq.tag_byte != TAG_SEQUENCE {
+        fail .UnexpectedTag { at: seq.header_start, expected: TAG_SEQUENCE, got: seq.tag_byte }
+    }
+    let kids = iter_children_at_depth(data, seq, depth + 1)?
+    if kids.len() == 0 {
+        fail .MissingField { name: "algorithm identifier OID" }
+    }
+    decode_oid(data, kids[0])?
+}
+
+/// Parses an X.500 Name SEQUENCE of RDN SETs.
+priv fn parse_name(data: [u8], name_seq: Tlv, depth: u64) -> DistinguishedName fails { Asn1Error } {
+    if name_seq.tag_byte != TAG_SEQUENCE {
+        fail .UnexpectedTag { at: name_seq.header_start, expected: TAG_SEQUENCE, got: name_seq.tag_byte }
+    }
+    let dn = empty_dn()
+    let rdns = iter_children_at_depth(data, name_seq, depth + 1)?
+    for i in 0..rdns.len() {
+        let rdn = rdns[i]
+        if rdn.tag_byte != TAG_SET {
+            fail .UnexpectedTag { at: rdn.header_start, expected: TAG_SET, got: rdn.tag_byte }
+        }
+        let attrs = iter_children_at_depth(data, rdn, depth + 2)?
+        for j in 0..attrs.len() {
+            let atv = attrs[j]
+            if atv.tag_byte != TAG_SEQUENCE {
+                continue
+            }
+            let pair = iter_children_at_depth(data, atv, depth + 3)?
+            if pair.len() < 2 {
+                continue
+            }
+            let oid = decode_oid(data, pair[0])?
+            let val = try {
+                decode_string(data, pair[1])?
+            } catch {
+                Asn1Error.Unsupported { .. }
+                | Asn1Error.MalformedValue { .. } => "<unsupported>"
+                _ => ?
+            }
+            if oid == "2.5.4.3" && dn.cn.len() == 0 { dn.cn = val.clone() }
+            else if oid == "2.5.4.10" && dn.o.len() == 0 { dn.o = val.clone() }
+            else if oid == "2.5.4.11" && dn.ou.len() == 0 { dn.ou = val.clone() }
+            else if oid == "2.5.4.6" && dn.c.len() == 0 { dn.c = val.clone() }
+            else if oid == "2.5.4.5" && dn.serial_number.len() == 0 { dn.serial_number = val.clone() }
+            else if oid == "2.5.4.42" && dn.given_name.len() == 0 { dn.given_name = val.clone() }
+            else if oid == "2.5.4.4" && dn.surname.len() == 0 { dn.surname = val.clone() }
+            else if oid == "2.5.4.97" && dn.organization_identifier.len() == 0 { dn.organization_identifier = val.clone() }
+            else if oid == "1.2.840.113549.1.9.1" && dn.email.len() == 0 { dn.email = val.clone() }
+            dn.entries.push(RdnEntry { oid: oid, value: val })
+        }
+    }
+    dn
+}
+
+/// Parses SubjectAltName GeneralNames (`[1]` rfc822Name, `[2]` dNSName).
+priv fn parse_san_extension(ext_value: [u8]) -> SubjectAltName fails { Asn1Error } {
+    let san = SubjectAltName { dns: [], emails: [] }
+    let seq = parse_tlv(ext_value, 0)?
+    if seq.tag_byte != TAG_SEQUENCE {
+        fail .UnexpectedTag { at: seq.header_start, expected: TAG_SEQUENCE, got: seq.tag_byte }
+    }
+    let items = iter_children(ext_value, seq)?
+    for i in 0..items.len() {
+        let gn = items[i]
+        if gn.tag_class == .Context && !gn.constructed {
+            if gn.tag_number == 2 {
+                // dNSName (IA5String, IMPLICIT)
+                let s = std.text.from_utf8_slice(ext_value[gn.value_start..gn.value_end]) catch {
+                    std.Malformed { .. } => continue
+                }
+                san.dns.push(s)
+            } else if gn.tag_number == 1 {
+                // rfc822Name (IA5String, IMPLICIT)
+                let s = std.text.from_utf8_slice(ext_value[gn.value_start..gn.value_end]) catch {
+                    std.Malformed { .. } => continue
+                }
+                san.emails.push(s)
+            }
+        }
+    }
+    san
+}
+
+/// Parses an X.509 certificate contained in `data[start..end]`.
+pub fn parse_x509_slice(data: [u8], start: u64, end: u64) -> X509Cert fails { Asn1Error } {
+    let cert_tlv = parse_tlv_slice(data, start, end, 0)?
+    if cert_tlv.tag_byte != TAG_SEQUENCE {
+        fail .UnexpectedTag { at: cert_tlv.header_start, expected: TAG_SEQUENCE, got: cert_tlv.tag_byte }
+    }
+    let cert_kids = iter_children_at_depth(data, cert_tlv, 1)?
+    if cert_kids.len() < 3 {
+        fail .MissingField { name: "Certificate SEQUENCE fields (expected 3)" }
+    }
+    let tbs = cert_kids[0]
+    if tbs.tag_byte != TAG_SEQUENCE {
+        fail .UnexpectedTag { at: tbs.header_start, expected: TAG_SEQUENCE, got: tbs.tag_byte }
+    }
+    let sig_alg_oid = parse_algorithm_oid(data, cert_kids[1], 1)?
+
+    let tbs_kids = iter_children_at_depth(data, tbs, 2)?
+    let idx: u64 = 0
+    let version: u8 = 1
+    if idx < tbs_kids.len() && is_context_tag(tbs_kids[idx], 0) && tbs_kids[idx].constructed {
+        let v_kids = iter_children_at_depth(data, tbs_kids[idx], 3)?
+        if v_kids.len() == 0 {
+            fail .MissingField { name: "TBSCertificate.version" }
+        }
+        let raw_v = decode_integer_u64(data, v_kids[0])?
+        if raw_v > 2 {
+            fail .MalformedValue { at: v_kids[0].header_start, detail: "unknown X.509 version $raw_v" }
+        }
+        version = (raw_v + 1).to_u8()
+        idx += 1
+    }
+
+    if idx + 6 > tbs_kids.len() {
+        fail .MissingField { name: "TBSCertificate core fields" }
+    }
+    let serial_hex = decode_integer_hex(data, tbs_kids[idx])?
+    idx += 1
+    // Skip tbs.signature (AlgorithmIdentifier), use outer cert signatureAlgorithm
+    let _tbs_sig_alg = tbs_kids[idx]
+    idx += 1
+    let issuer = parse_name(data, tbs_kids[idx], 2)?
+    idx += 1
+
+    let val_seq = tbs_kids[idx]
+    idx += 1
+    if val_seq.tag_byte != TAG_SEQUENCE {
+        fail .UnexpectedTag { at: val_seq.header_start, expected: TAG_SEQUENCE, got: val_seq.tag_byte }
+    }
+    let val_kids = iter_children_at_depth(data, val_seq, 3)?
+    if val_kids.len() < 2 {
+        fail .MissingField { name: "Validity notBefore/notAfter" }
+    }
+    let validity = Validity {
+        not_before: decode_time(data, val_kids[0])?,
+        not_after: decode_time(data, val_kids[1])?,
+    }
+
+    let subject = parse_name(data, tbs_kids[idx], 2)?
+    idx += 1
+
+    let spki = tbs_kids[idx]
+    idx += 1
+    if spki.tag_byte != TAG_SEQUENCE {
+        fail .UnexpectedTag { at: spki.header_start, expected: TAG_SEQUENCE, got: spki.tag_byte }
+    }
+    let spki_kids = iter_children_at_depth(data, spki, 3)?
+    if spki_kids.len() < 1 {
+        fail .MissingField { name: "SubjectPublicKeyInfo algorithm" }
+    }
+    let spki_alg_oid = parse_algorithm_oid(data, spki_kids[0], 3)?
+
+    let san = SubjectAltName { dns: [], emails: [] }
+    while idx < tbs_kids.len() {
+        let opt = tbs_kids[idx]
+        idx += 1
+        if is_context_tag(opt, 3) && opt.constructed {
+            let ext_seqs = iter_children_at_depth(data, opt, 3)?
+            if ext_seqs.len() > 0 && ext_seqs[0].tag_byte == TAG_SEQUENCE {
+                let exts = iter_children_at_depth(data, ext_seqs[0], 4)?
+                for e in 0..exts.len() {
+                    let ext = exts[e]
+                    if ext.tag_byte != TAG_SEQUENCE {
+                        continue
+                    }
+                    let ekids = iter_children_at_depth(data, ext, 5)?
+                    if ekids.len() < 2 {
+                        continue
+                    }
+                    let ext_oid = decode_oid(data, ekids[0])?
+                    if ext_oid == OID_SAN {
+                        // Extension ::= SEQUENCE { extnID OID, critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }
+                        let val_idx: u64 = 1
+                        if ekids[val_idx].tag_byte == TAG_BOOLEAN && val_idx + 1 < ekids.len() {
+                            val_idx += 1
+                        }
+                        if ekids[val_idx].tag_class == .Universal && ekids[val_idx].tag_number == 4 {
+                            let ext_bytes = decode_octet_string_at_depth(data, ekids[val_idx], 6)?
+                            san = parse_san_extension(ext_bytes)?
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    X509Cert {
+        version: version,
+        serial_hex: serial_hex,
+        signature_algorithm_oid: sig_alg_oid,
+        issuer: issuer,
+        validity: validity,
+        subject: subject,
+        subject_public_key_algorithm_oid: spki_alg_oid,
+        subject_alt_name: san,
+        raw_der: tlv_raw_bytes(data, cert_tlv),
+    }
+}
+
+/// Parses an X.509 certificate from raw DER/BER bytes.
+pub fn parse_x509_der(der: [u8]) -> X509Cert fails { Asn1Error } {
+    check_input_size(der.len())?
+    parse_x509_slice(der, 0, der.len())?
+}
+
+/// Parses an X.509 certificate from raw DER/BER, Base64, or PEM (`.crt`, `.cer`, `.pem`).
+/// Structural inspection only — performs NO cryptographic signature or revocation checks.
+pub fn parse_x509(input: [u8]) -> X509Cert fails { Asn1Error } {
+    let der = decode_to_der(input)?
+    parse_x509_der(der)?
+}
+
+/// Appends a JSON-escaped quoted string to `out`.
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let hex = "0123456789abcdef"
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        match b {
+            34 => out.push_str("\\\"")
+            92 => out.push_str("\\\\")
+            8 => out.push_str("\\b")
+            12 => out.push_str("\\f")
+            10 => out.push_str("\\n")
+            13 => out.push_str("\\r")
+            9 => out.push_str("\\t")
+            _ if b < 32 => {
+                out.push_str("\\u00")
+                out.push_byte(hex.byte((b >> 4).to_u64()))
+                out.push_byte(hex.byte((b & 0x0F).to_u64()))
+            }
+            _ => out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn push_dn_json(mut out: std.bytes.Bytes, dn: DistinguishedName) {
+    out.push_str("{\"cn\":")
+    push_json_str(mut out, dn.cn)
+    out.push_str(",\"o\":")
+    push_json_str(mut out, dn.o)
+    out.push_str(",\"ou\":")
+    push_json_str(mut out, dn.ou)
+    out.push_str(",\"c\":")
+    push_json_str(mut out, dn.c)
+    out.push_str(",\"serial_number\":")
+    push_json_str(mut out, dn.serial_number)
+    out.push_str(",\"given_name\":")
+    push_json_str(mut out, dn.given_name)
+    out.push_str(",\"surname\":")
+    push_json_str(mut out, dn.surname)
+    out.push_str(",\"organization_identifier\":")
+    push_json_str(mut out, dn.organization_identifier)
+    out.push_str(",\"email\":")
+    push_json_str(mut out, dn.email)
+    out.push_byte('}')
+}
+
+priv fn push_str_array_json(mut out: std.bytes.Bytes, items: [str]) {
+    out.push_byte('[')
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(',') }
+        push_json_str(mut out, items[i])
+    }
+    out.push_byte(']')
+}
+
+/// Appends an `X509Cert` JSON representation into `out`.
+pub fn push_x509_json(mut out: std.bytes.Bytes, cert: X509Cert) {
+    out.push_str("{\"version\":")
+    out.push_u64(cert.version.to_u64())
+    out.push_str(",\"serial_hex\":")
+    push_json_str(mut out, cert.serial_hex)
+    out.push_str(",\"signature_algorithm_oid\":")
+    push_json_str(mut out, cert.signature_algorithm_oid)
+    out.push_str(",\"issuer\":")
+    push_dn_json(mut out, cert.issuer)
+    out.push_str(",\"validity\":{\"not_before\":")
+    push_json_str(mut out, cert.validity.not_before)
+    out.push_str(",\"not_after\":")
+    push_json_str(mut out, cert.validity.not_after)
+    out.push_str("},\"subject\":")
+    push_dn_json(mut out, cert.subject)
+    out.push_str(",\"subject_public_key_algorithm_oid\":")
+    push_json_str(mut out, cert.subject_public_key_algorithm_oid)
+    out.push_str(",\"subject_alt_name\":{\"dns\":")
+    push_str_array_json(mut out, cert.subject_alt_name.dns)
+    out.push_str(",\"emails\":")
+    push_str_array_json(mut out, cert.subject_alt_name.emails)
+    out.push_str("}}")
+}
+
+/// Serializes an `X509Cert` to a compact JSON string.
+pub fn x509_to_json(cert: X509Cert) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    push_x509_json(mut out, cert)
+    out.to_str() catch { std.Malformed { .. } => "{}" }
+}

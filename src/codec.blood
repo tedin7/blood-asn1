@@ -1,0 +1,355 @@
+/// Base64 (RFC 4648) & PEM (RFC 7468) codecs, plus automatic input format detection
+/// for raw DER/BER, Base64-encoded, and PEM-wrapped `.p7m` / `.crt` / `.cer` files.
+namespace asn1
+
+/// Detected wire encoding for an ASN.1/CMS/X.509 input buffer.
+@derive(Copy, Eq)
+pub enum InputFormat {
+    Der
+    Base64
+    Pem
+}
+
+/// A decoded PEM block with its header label (e.g. `"CERTIFICATE"`, `"PKCS7"`, `"CMS"`).
+pub struct PemBlock {
+    pub label: str
+    pub bytes: Vec<u8>
+}
+
+priv const B64_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+/// Maps one Base64 character to its 6-bit value, or returns `255` if invalid.
+priv fn b64_val(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { return b - 65 }        // 'A'..'Z'
+    if b >= 97 && b <= 122 { return b - 97 + 26 }  // 'a'..'z'
+    if b >= 48 && b <= 57 { return b - 48 + 52 }   // '0'..'9'
+    if b == 43 { return 62 }                       // '+'
+    if b == 47 { return 63 }                       // '/'
+    255
+}
+
+/// True if `b` is a valid Base64 character (alphabet or `'='`).
+priv fn is_b64_char(b: u8) -> bool {
+    b == 61 || b64_val(b) != 255
+}
+
+/// Decodes standard Base64 bytes (RFC 4648), ignoring ASCII whitespace (` `, `\t`, `\r`, `\n`).
+/// Input size is bounded to `MAX_INPUT_BYTES`.
+pub fn base64_decode(input: [u8]) -> Vec<u8> fails { Asn1Error } {
+    check_input_size(input.len())?
+    let out = std.bytes.Bytes.with_capacity((input.len() / 4) * 3)
+    let buf: [u8; 4] = [0, 0, 0, 0]
+    let pad: u64 = 0
+    let count: u64 = 0
+    let saw_pad = false
+
+    for i in 0..input.len() {
+        let b = input[i]
+        if is_ascii_ws(b) {
+            continue
+        }
+        if b == 61 { // '='
+            if count < 2 {
+                fail .InvalidBase64 { at: i, detail: "unexpected padding character" }
+            }
+            saw_pad = true
+            pad += 1
+            buf[count] = 0
+            count += 1
+        } else {
+            if saw_pad {
+                fail .InvalidBase64 { at: i, detail: "data after padding" }
+            }
+            let v = b64_val(b)
+            if v == 255 {
+                fail .InvalidBase64 { at: i, detail: "invalid Base64 byte" }
+            }
+            buf[count] = v
+            count += 1
+        }
+        if count == 4 {
+            let n = (buf[0].to_u32() << 18)
+                | (buf[1].to_u32() << 12)
+                | (buf[2].to_u32() << 6)
+                | buf[3].to_u32()
+            out.push_byte(((n >> 16) & 0xFF).to_u8())
+            if pad < 2 {
+                out.push_byte(((n >> 8) & 0xFF).to_u8())
+            }
+            if pad < 1 {
+                out.push_byte((n & 0xFF).to_u8())
+            }
+            if pad > 2 {
+                fail .InvalidBase64 { at: i, detail: "too many padding characters" }
+            }
+            count = 0
+            pad = 0
+            if out.len() > MAX_INPUT_BYTES {
+                fail .InputTooLarge { len: out.len(), limit: MAX_INPUT_BYTES }
+            }
+        }
+    }
+
+    if count != 0 {
+        fail .InvalidBase64 { at: input.len(), detail: "incomplete Base64 quantum" }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decodes a standard Base64 UTF-8 string into raw bytes.
+pub fn base64_decode_str(input: str) -> Vec<u8> fails { Asn1Error } {
+    let raw = std.bytes.of_str(input)
+    base64_decode(raw)?
+}
+
+/// Encodes raw bytes into standard Base64 (RFC 4648) with `=` padding and no line breaks.
+pub fn base64_encode(input: [u8]) -> str {
+    base64_encode_lines(input, 0)
+}
+
+/// Encodes raw bytes into standard Base64, wrapping lines every `line_width` characters
+/// with `\n` when `line_width > 0` (use `64` for PEM).
+pub fn base64_encode_lines(input: [u8], line_width: u64) -> str {
+    let out_cap = ((input.len() + 2) / 3) * 4
+    let out = std.bytes.Bytes.with_capacity(out_cap + (if line_width > 0 { out_cap / line_width + 4 } else { 0 }))
+    let col: u64 = 0
+    let i: u64 = 0
+
+    while i < input.len() {
+        let b0 = input[i].to_u32()
+        let has1 = i + 1 < input.len()
+        let has2 = i + 2 < input.len()
+        let b1: u32 = if has1 { input[i + 1].to_u32() } else { 0 }
+        let b2: u32 = if has2 { input[i + 2].to_u32() } else { 0 }
+        let n = (b0 << 16) | (b1 << 8) | b2
+
+        let c0 = B64_ALPHABET.byte(((n >> 18) & 0x3F).to_u64())
+        let c1 = B64_ALPHABET.byte(((n >> 12) & 0x3F).to_u64())
+        let c2: u8 = if has1 { B64_ALPHABET.byte(((n >> 6) & 0x3F).to_u64()) } else { 61 }
+        let c3: u8 = if has2 { B64_ALPHABET.byte((n & 0x3F).to_u64()) } else { 61 }
+
+        let quad: [u8; 4] = [c0, c1, c2, c3]
+        for j in 0..4 {
+            if line_width > 0 && col == line_width {
+                out.push_byte('\n')
+                col = 0
+            }
+            out.push_byte(quad[j])
+            col += 1
+        }
+        i += 3
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Checks whether `hay[pos..]` starts with ASCII prefix `needle`.
+priv fn bytes_starts_at(hay: [u8], pos: u64, needle: str) -> bool {
+    if pos + needle.len() > hay.len() {
+        return false
+    }
+    for i in 0..needle.len() {
+        if hay[pos + i] != needle.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// Finds the first occurrence of `needle` in `hay` starting at `from`.
+priv fn bytes_find(hay: [u8], from: u64, needle: str) -> Option<u64> {
+    if needle.len() == 0 {
+        return .Some(from)
+    }
+    if from + needle.len() > hay.len() {
+        return .None
+    }
+    let last = hay.len() - needle.len()
+    let i = from
+    while i <= last {
+        if bytes_starts_at(hay, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Decodes all PEM blocks found in `input`, verifying matching `BEGIN`/`END` labels.
+pub fn pem_decode_all(input: [u8]) -> Vec<PemBlock> fails { Asn1Error } {
+    check_input_size(input.len())?
+    let blocks: Vec<PemBlock> = []
+    let pos: u64 = 0
+    let begin_mark = "-----BEGIN "
+    let end_mark = "-----END "
+    let dashes = "-----"
+
+    while pos < input.len() {
+        let .Some(bstart) = bytes_find(input, pos, begin_mark) else {
+            break
+        }
+        let label_start = bstart + begin_mark.len()
+        let .Some(label_end) = bytes_find(input, label_start, dashes) else {
+            fail .InvalidPem { detail: "unterminated BEGIN header" }
+        }
+        if label_end <= label_start {
+            fail .InvalidPem { detail: "empty PEM label" }
+        }
+        let label_bytes = copy_slice(input, label_start, label_end)
+        let label = std.text.from_utf8(label_bytes) catch {
+            std.Malformed { .. } => fail .InvalidPem { detail: "PEM label is not valid UTF-8" }
+        }
+        let body_start = label_end + dashes.len()
+        // Reject newlines inside label
+        if label.contains("\n") || label.contains("\r") {
+            fail .InvalidPem { detail: "newline inside PEM label" }
+        }
+
+        let end_header = "-----END $label-----"
+        let .Some(body_end) = bytes_find(input, body_start, end_header) else {
+            // Check if there is a mismatched END marker for a clearer error
+            let .Some(_) = bytes_find(input, body_start, end_mark) else {
+                fail .InvalidPem { detail: "missing END marker for $label" }
+            }
+            fail .InvalidPem { detail: "mismatched END marker for $label" }
+        }
+        let decoded = base64_decode(input[body_start..body_end])?
+        blocks.push(PemBlock { label: label, bytes: decoded })
+        pos = body_end + end_header.len()
+    }
+
+    if blocks.len() == 0 {
+        fail .InvalidPem { detail: "no PEM block found" }
+    }
+    blocks
+}
+
+/// Decodes the first PEM block found in `input`.
+pub fn pem_decode(input: [u8]) -> PemBlock fails { Asn1Error } {
+    let blocks = pem_decode_all(input)?
+    blocks.get(0) catch { NotFound { .. } => fail .InvalidPem { detail: "no PEM block found" } }
+}
+
+/// Decodes the first PEM block from a UTF-8 string.
+pub fn pem_decode_str(input: str) -> PemBlock fails { Asn1Error } {
+    let raw = std.bytes.of_str(input)
+    pem_decode(raw)?
+}
+
+/// Encodes raw bytes as a PEM block with 64-character Base64 lines.
+pub fn pem_encode(label: str, bytes: [u8]) -> str {
+    let body = base64_encode_lines(bytes, 64)
+    if body.len() == 0 {
+        "-----BEGIN $label-----\n-----END $label-----\n"
+    } else {
+        "-----BEGIN $label-----\n$body\n-----END $label-----\n"
+    }
+}
+
+/// Skips leading ASCII whitespace and returns the index of the first non-whitespace byte.
+priv fn skip_leading_ws(input: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < input.len() && is_ascii_ws(input[i]) {
+        i += 1
+    }
+    i
+}
+
+/// Trims trailing ASCII whitespace (and returns exclusive end index).
+priv fn trim_trailing_ws(input: [u8], start: u64) -> u64 {
+    let end = input.len()
+    while end > start && is_ascii_ws(input[end - 1]) {
+        end -= 1
+    }
+    end
+}
+
+/// Auto-detects whether `input` is PEM-wrapped, raw DER/BER, or Base64-encoded.
+/// Handles raw, Base64, and PEM-wrapped `.p7m` / `.crt` / `.cer` files.
+pub fn detect_format(input: [u8]) -> InputFormat {
+    let start = skip_leading_ws(input)
+    let end = trim_trailing_ws(input, start)
+    if start >= end {
+        return .Der
+    }
+
+    // 1. Check for PEM header anywhere near the start (allow preamble text before BEGIN)
+    if bytes_find(input, start, "-----BEGIN ") is .Some(_) {
+        if bytes_find(input, start, "-----END ") is .Some(_) {
+            return .Pem
+        }
+    }
+
+    // 2. If first byte is 0x30 (SEQUENCE) or 0x31 (SET) and parses cleanly as a TLV covering
+    //    the input, treat as raw DER/BER.
+    if input[start] == 0x30 || input[start] == 0x31 {
+        let parses = try {
+            let tlv = parse_tlv_slice(input, start, end, 0)?
+            tlv.total_end == end
+        } catch {
+            Asn1Error.InputTooLarge { .. }
+            | Asn1Error.UnexpectedEof { .. }
+            | Asn1Error.InvalidTag { .. }
+            | Asn1Error.InvalidLength { .. }
+            | Asn1Error.MaxDepthExceeded { .. }
+            | Asn1Error.MaxUnwrapDepthExceeded { .. }
+            | Asn1Error.UnexpectedTag { .. }
+            | Asn1Error.MalformedValue { .. }
+            | Asn1Error.IntegerOverflow { .. }
+            | Asn1Error.InvalidBase64 { .. }
+            | Asn1Error.InvalidPem { .. }
+            | Asn1Error.NotSignedData { .. }
+            | Asn1Error.MissingField { .. }
+            | Asn1Error.Unsupported { .. }
+            | Asn1Error.TrailingData { .. } => false
+        }
+        if parses {
+            return .Der
+        }
+    }
+
+    // 3. Check if content consists exclusively of Base64 characters + ASCII whitespace.
+    let all_b64 = true
+    let has_non_ws = false
+    for i in start..end {
+        let b = input[i]
+        if is_ascii_ws(b) {
+            continue
+        }
+        has_non_ws = true
+        if !is_b64_char(b) {
+            all_b64 = false
+            break
+        }
+    }
+    if all_b64 && has_non_ws {
+        return .Base64
+    }
+
+    .Der
+}
+
+/// Normalizes raw DER/BER, Base64, or PEM input into raw DER/BER bytes.
+pub fn decode_to_der(input: [u8]) -> Vec<u8> fails { Asn1Error } {
+    check_input_size(input.len())?
+    let fmt = detect_format(input)
+    match fmt {
+        .Pem => {
+            let block = pem_decode(input)?
+            block.bytes
+        }
+        .Base64 => base64_decode(input)?
+        .Der => {
+            let start = skip_leading_ws(input)
+            if start > 0 && input[start] == 0x30 {
+                let end = trim_trailing_ws(input, start)
+                copy_slice(input, start, end)
+            } else {
+                copy_slice(input, 0, input.len())
+            }
+        }
+    }
+}

@@ -1,0 +1,246 @@
+/// Tests for X.509 v3 certificate inspector and CMS/PKCS#7 SignedData (`.p7m`)
+/// unwrapper, using deterministic dummy fixtures generated with OpenSSL 3.5.9.
+namespace asn1
+
+priv fn fixture_cert_pem() -> str {
+    "-----BEGIN CERTIFICATE-----\nMIIC9DCCApugAwIBAgIHAaKzxNXm9zAKBggqhkjOPQQDAjCBwjELMAkGA1UEBhMC\nSVQxGjAYBgNVBAoMEUV4YW1wbGUgVHJ1c3QgT3JnMRUwEwYDVQQLDAxUZXN0aW5n\nIFVuaXQxHDAaBgNVBAMME0V4YW1wbGUgVGVzdCBTaWduZXIxGzAZBgNVBAUTElRJ\nTjpJVC0wMDAwMDAwMDAwMDENMAsGA1UEKgwEVGVzdDEPMA0GA1UEBAwGU2lnbmVy\nMSUwIwYJKoZIhvcNAQkBFhZzaWduZXJAZXhhbXBsZS5pbnZhbGlkMB4XDTI2MTIy\nNjAwNTUzNFoXDTM2MTIyMzAwNTUzNFowgcIxCzAJBgNVBAYTAklUMRowGAYDVQQK\nDBFFeGFtcGxlIFRydXN0IE9yZzEVMBMGA1UECwwMVGVzdGluZyBVbml0MRwwGgYD\nVQQDDBNFeGFtcGxlIFRlc3QgU2lnbmVyMRswGQYDVQQFExJUSU46SVQtMDAwMDAw\nMDAwMDAxDTALBgNVBCoMBFRlc3QxDzANBgNVBAQMBlNpZ25lcjElMCMGCSqGSIb3\nDQEJARYWc2lnbmVyQGV4YW1wbGUuaW52YWxpZDBZMBMGByqGSM49AgEGCCqGSM49\nAwEHA0IABANOoRDenrjl6Gra3sRfs+dLQ2la4PaJQOzKSzIRH9V4JbOyVBB0+9Dw\n8AyNOe28Q54S48vWZhW+urNC0SIO9FejejB4MAwGA1UdEwEB/wQCMAAwDgYDVR0P\nAQH/BAQDAgbAMDkGA1UdEQQyMDCCFnNpZ25lci5leGFtcGxlLmludmFsaWSBFnNp\nZ25lckBleGFtcGxlLmludmFsaWQwHQYDVR0OBBYEFPlQQlv/Qxf1YF9lN1dZOB3f\nBvWlMAoGCCqGSM49BAMCA0cAMEQCIEIFbMtkJdUU/P59s+kfKu98N1icLttI4DRL\npbdExjOOAiAGPombrLP7hFUw/Vm0w905+uH7RBqvfzdLq7qJQKvaDA==\n-----END CERTIFICATE-----"
+}
+
+priv fn fixture_cert_b64() -> str {
+    "MIIC9DCCApugAwIBAgIHAaKzxNXm9zAKBggqhkjOPQQDAjCBwjELMAkGA1UEBhMCSVQxGjAY\nBgNVBAoMEUV4YW1wbGUgVHJ1c3QgT3JnMRUwEwYDVQQLDAxUZXN0aW5nIFVuaXQxHDAaBgNV\nBAMME0V4YW1wbGUgVGVzdCBTaWduZXIxGzAZBgNVBAUTElRJTjpJVC0wMDAwMDAwMDAwMDEN\nMAsGA1UEKgwEVGVzdDEPMA0GA1UEBAwGU2lnbmVyMSUwIwYJKoZIhvcNAQkBFhZzaWduZXJA\nZXhhbXBsZS5pbnZhbGlkMB4XDTI2MTIyNjAwNTUzNFoXDTM2MTIyMzAwNTUzNFowgcIxCzAJ\nBgNVBAYTAklUMRowGAYDVQQKDBFFeGFtcGxlIFRydXN0IE9yZzEVMBMGA1UECwwMVGVzdGlu\nZyBVbml0MRwwGgYDVQQDDBNFeGFtcGxlIFRlc3QgU2lnbmVyMRswGQYDVQQFExJUSU46SVQt\nMDAwMDAwMDAwMDAxDTALBgNVBCoMBFRlc3QxDzANBgNVBAQMBlNpZ25lcjElMCMGCSqGSIb3\nDQEJARYWc2lnbmVyQGV4YW1wbGUuaW52YWxpZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IA\nBANOoRDenrjl6Gra3sRfs+dLQ2la4PaJQOzKSzIRH9V4JbOyVBB0+9Dw8AyNOe28Q54S48vW\nZhW+urNC0SIO9FejejB4MAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgbAMDkGA1UdEQQy\nMDCCFnNpZ25lci5leGFtcGxlLmludmFsaWSBFnNpZ25lckBleGFtcGxlLmludmFsaWQwHQYD\nVR0OBBYEFPlQQlv/Qxf1YF9lN1dZOB3fBvWlMAoGCCqGSM49BAMCA0cAMEQCIEIFbMtkJdUU\n/P59s+kfKu98N1icLttI4DRLpbdExjOOAiAGPombrLP7hFUw/Vm0w905+uH7RBqvfzdLq7qJ\nQKvaDA=="
+}
+
+priv fn fixture_single_p7m_pem() -> str {
+    "-----BEGIN CMS-----\nMIIFfwYJKoZIhvcNAQcCoIIFcDCCBWwCAQExDTALBglghkgBZQMEAgEwNwYJKoZI\nhvcNAQcBoCoEKEhlbGxvIGZyb20gYmxvb2QtYXNuMSBDTVMgdGVzdCBwYXlsb2Fk\nIQqgggL4MIIC9DCCApugAwIBAgIHAaKzxNXm9zAKBggqhkjOPQQDAjCBwjELMAkG\nA1UEBhMCSVQxGjAYBgNVBAoMEUV4YW1wbGUgVHJ1c3QgT3JnMRUwEwYDVQQLDAxU\nZXN0aW5nIFVuaXQxHDAaBgNVBAMME0V4YW1wbGUgVGVzdCBTaWduZXIxGzAZBgNV\nBAUTElRJTjpJVC0wMDAwMDAwMDAwMDENMAsGA1UEKgwEVGVzdDEPMA0GA1UEBAwG\nU2lnbmVyMSUwIwYJKoZIhvcNAQkBFhZzaWduZXJAZXhhbXBsZS5pbnZhbGlkMB4X\nDTI2MTIyNjAwNTUzNFoXDTM2MTIyMzAwNTUzNFowgcIxCzAJBgNVBAYTAklUMRow\nGAYDVQQKDBFFeGFtcGxlIFRydXN0IE9yZzEVMBMGA1UECwwMVGVzdGluZyBVbml0\nMRwwGgYDVQQDDBNFeGFtcGxlIFRlc3QgU2lnbmVyMRswGQYDVQQFExJUSU46SVQt\nMDAwMDAwMDAwMDAxDTALBgNVBCoMBFRlc3QxDzANBgNVBAQMBlNpZ25lcjElMCMG\nCSqGSIb3DQEJARYWc2lnbmVyQGV4YW1wbGUuaW52YWxpZDBZMBMGByqGSM49AgEG\nCCqGSM49AwEHA0IABANOoRDenrjl6Gra3sRfs+dLQ2la4PaJQOzKSzIRH9V4JbOy\nVBB0+9Dw8AyNOe28Q54S48vWZhW+urNC0SIO9FejejB4MAwGA1UdEwEB/wQCMAAw\nDgYDVR0PAQH/BAQDAgbAMDkGA1UdEQQyMDCCFnNpZ25lci5leGFtcGxlLmludmFs\naWSBFnNpZ25lckBleGFtcGxlLmludmFsaWQwHQYDVR0OBBYEFPlQQlv/Qxf1YF9l\nN1dZOB3fBvWlMAoGCCqGSM49BAMCA0cAMEQCIEIFbMtkJdUU/P59s+kfKu98N1ic\nLttI4DRLpbdExjOOAiAGPombrLP7hFUw/Vm0w905+uH7RBqvfzdLq7qJQKvaDDGC\nAiEwggIdAgEBMIHOMIHCMQswCQYDVQQGEwJJVDEaMBgGA1UECgwRRXhhbXBsZSBU\ncnVzdCBPcmcxFTATBgNVBAsMDFRlc3RpbmcgVW5pdDEcMBoGA1UEAwwTRXhhbXBs\nZSBUZXN0IFNpZ25lcjEbMBkGA1UEBRMSVElOOklULTAwMDAwMDAwMDAwMQ0wCwYD\nVQQqDARUZXN0MQ8wDQYDVQQEDAZTaWduZXIxJTAjBgkqhkiG9w0BCQEWFnNpZ25l\nckBleGFtcGxlLmludmFsaWQCBwGis8TV5vcwCwYJYIZIAWUDBAIBoIHkMBgGCSqG\nSIb3DQEJAzELBgkqhkiG9w0BBwEwHAYJKoZIhvcNAQkFMQ8XDTI2MTIyNjAwNTUz\nNFowLwYJKoZIhvcNAQkEMSIEILS3hnVeUrNlQhhaEPjTKaam/SkvZqoZW69jHryb\nLMXYMHkGCSqGSIb3DQEJDzFsMGowCwYJYIZIAWUDBAEqMAsGCWCGSAFlAwQBFjAL\nBglghkgBZQMEAQIwCgYIKoZIhvcNAwcwDgYIKoZIhvcNAwICAgCAMA0GCCqGSIb3\nDQMCAgFAMAcGBSsOAwIHMA0GCCqGSIb3DQMCAgEoMAoGCCqGSM49BAMCBEcwRQIh\nANoOue3Bb5ucKSl873KZlNO33NQuqPyyOIpAjZwwUabRAiAl4Ix/wjlld35tx69O\nwPO2ALfSHTp0zTurBkIQrPtkYA==\n-----END CMS-----"
+}
+
+priv fn fixture_single_p7m_b64() -> str {
+    "MIIFgAYJKoZIhvcNAQcCoIIFcTCCBW0CAQExDTALBglghkgBZQMEAgEwNwYJKoZIhvcNAQcB\noCoEKEhlbGxvIGZyb20gYmxvb2QtYXNuMSBDTVMgdGVzdCBwYXlsb2FkIQqgggL4MIIC9DCC\nApugAwIBAgIHAaKzxNXm9zAKBggqhkjOPQQDAjCBwjELMAkGA1UEBhMCSVQxGjAYBgNVBAoM\nEUV4YW1wbGUgVHJ1c3QgT3JnMRUwEwYDVQQLDAxUZXN0aW5nIFVuaXQxHDAaBgNVBAMME0V4\nYW1wbGUgVGVzdCBTaWduZXIxGzAZBgNVBAUTElRJTjpJVC0wMDAwMDAwMDAwMDENMAsGA1UE\nKgwEVGVzdDEPMA0GA1UEBAwGU2lnbmVyMSUwIwYJKoZIhvcNAQkBFhZzaWduZXJAZXhhbXBs\nZS5pbnZhbGlkMB4XDTI2MTIyNjAwNTUzNFoXDTM2MTIyMzAwNTUzNFowgcIxCzAJBgNVBAYT\nAklUMRowGAYDVQQKDBFFeGFtcGxlIFRydXN0IE9yZzEVMBMGA1UECwwMVGVzdGluZyBVbml0\nMRwwGgYDVQQDDBNFeGFtcGxlIFRlc3QgU2lnbmVyMRswGQYDVQQFExJUSU46SVQtMDAwMDAw\nMDAwMDAxDTALBgNVBCoMBFRlc3QxDzANBgNVBAQMBlNpZ25lcjElMCMGCSqGSIb3DQEJARYW\nc2lnbmVyQGV4YW1wbGUuaW52YWxpZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABANOoRDe\nnrjl6Gra3sRfs+dLQ2la4PaJQOzKSzIRH9V4JbOyVBB0+9Dw8AyNOe28Q54S48vWZhW+urNC\n0SIO9FejejB4MAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgbAMDkGA1UdEQQyMDCCFnNp\nZ25lci5leGFtcGxlLmludmFsaWSBFnNpZ25lckBleGFtcGxlLmludmFsaWQwHQYDVR0OBBYE\nFPlQQlv/Qxf1YF9lN1dZOB3fBvWlMAoGCCqGSM49BAMCA0cAMEQCIEIFbMtkJdUU/P59s+kf\nKu98N1icLttI4DRLpbdExjOOAiAGPombrLP7hFUw/Vm0w905+uH7RBqvfzdLq7qJQKvaDDGC\nAiIwggIeAgEBMIHOMIHCMQswCQYDVQQGEwJJVDEaMBgGA1UECgwRRXhhbXBsZSBUcnVzdCBP\ncmcxFTATBgNVBAsMDFRlc3RpbmcgVW5pdDEcMBoGA1UEAwwTRXhhbXBsZSBUZXN0IFNpZ25l\ncjEbMBkGA1UEBRMSVElOOklULTAwMDAwMDAwMDAwMQ0wCwYDVQQqDARUZXN0MQ8wDQYDVQQE\nDAZTaWduZXIxJTAjBgkqhkiG9w0BCQEWFnNpZ25lckBleGFtcGxlLmludmFsaWQCBwGis8TV\n5vcwCwYJYIZIAWUDBAIBoIHkMBgGCSqGSIb3DQEJAzELBgkqhkiG9w0BBwEwHAYJKoZIhvcN\nAQkFMQ8XDTI2MTIyNjAwNTUzNFowLwYJKoZIhvcNAQkEMSIEILS3hnVeUrNlQhhaEPjTKaam\n/SkvZqoZW69jHrybLMXYMHkGCSqGSIb3DQEJDzFsMGowCwYJYIZIAWUDBAEqMAsGCWCGSAFl\nAwQBFjALBglghkgBZQMEAQIwCgYIKoZIhvcNAwcwDgYIKoZIhvcNAwICAgCAMA0GCCqGSIb3\nDQMCAgFAMAcGBSsOAwIHMA0GCCqGSIb3DQMCAgEoMAoGCCqGSM49BAMCBEgwRgIhALTTbOgY\nLaTTvdb4Os4d++7XBJ5q6wj4PLrN2ziIcykUAiEAncD5kYj5mVCxqIv8x0VjOkyC4o6AmEN5\nfWYaRdKzkqk="
+}
+
+priv fn fixture_indef_p7m_b64() -> str {
+    "MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcNAQcBoIAkgAQo\nSGVsbG8gZnJvbSBibG9vZC1hc24xIENNUyB0ZXN0IHBheWxvYWQhCgAAAAAAAKCCAvgwggL0\nMIICm6ADAgECAgcBorPE1eb3MAoGCCqGSM49BAMCMIHCMQswCQYDVQQGEwJJVDEaMBgGA1UE\nCgwRRXhhbXBsZSBUcnVzdCBPcmcxFTATBgNVBAsMDFRlc3RpbmcgVW5pdDEcMBoGA1UEAwwT\nRXhhbXBsZSBUZXN0IFNpZ25lcjEbMBkGA1UEBRMSVElOOklULTAwMDAwMDAwMDAwMQ0wCwYD\nVQQqDARUZXN0MQ8wDQYDVQQEDAZTaWduZXIxJTAjBgkqhkiG9w0BCQEWFnNpZ25lckBleGFt\ncGxlLmludmFsaWQwHhcNMjYxMjI2MDA1NTM0WhcNMzYxMjIzMDA1NTM0WjCBwjELMAkGA1UE\nBhMCSVQxGjAYBgNVBAoMEUV4YW1wbGUgVHJ1c3QgT3JnMRUwEwYDVQQLDAxUZXN0aW5nIFVu\naXQxHDAaBgNVBAMME0V4YW1wbGUgVGVzdCBTaWduZXIxGzAZBgNVBAUTElRJTjpJVC0wMDAw\nMDAwMDAwMDENMAsGA1UEKgwEVGVzdDEPMA0GA1UEBAwGU2lnbmVyMSUwIwYJKoZIhvcNAQkB\nFhZzaWduZXJAZXhhbXBsZS5pbnZhbGlkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA06h\nEN6euOXoatrexF+z50tDaVrg9olA7MpLMhEf1Xgls7JUEHT70PDwDI057bxDnhLjy9ZmFb66\ns0LRIg70V6N6MHgwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCBsAwOQYDVR0RBDIwMIIW\nc2lnbmVyLmV4YW1wbGUuaW52YWxpZIEWc2lnbmVyQGV4YW1wbGUuaW52YWxpZDAdBgNVHQ4E\nFgQU+VBCW/9DF/VgX2U3V1k4Hd8G9aUwCgYIKoZIzj0EAwIDRwAwRAIgQgVsy2Ql1RT8/n2z\n6R8q73w3WJwu20jgNEult0TGM44CIAY+iZuss/uEVTD9WbTD3Tn64ftEGq9/N0uruolAq9oM\nMYICIDCCAhwCAQEwgc4wgcIxCzAJBgNVBAYTAklUMRowGAYDVQQKDBFFeGFtcGxlIFRydXN0\nIE9yZzEVMBMGA1UECwwMVGVzdGluZyBVbml0MRwwGgYDVQQDDBNFeGFtcGxlIFRlc3QgU2ln\nbmVyMRswGQYDVQQFExJUSU46SVQtMDAwMDAwMDAwMDAxDTALBgNVBCoMBFRlc3QxDzANBgNV\nBAQMBlNpZ25lcjElMCMGCSqGSIb3DQEJARYWc2lnbmVyQGV4YW1wbGUuaW52YWxpZAIHAaKz\nxNXm9zALBglghkgBZQMEAgGggeQwGAYJKoZIhvcNAQkDMQsGCSqGSIb3DQEHATAcBgkqhkiG\n9w0BCQUxDxcNMjYxMjI2MDA1NTM0WjAvBgkqhkiG9w0BCQQxIgQgtLeGdV5Ss2VCGFoQ+NMp\npqb9KS9mqhlbr2MevJssxdgweQYJKoZIhvcNAQkPMWwwajALBglghkgBZQMEASowCwYJYIZI\nAWUDBAEWMAsGCWCGSAFlAwQBAjAKBggqhkiG9w0DBzAOBggqhkiG9w0DAgICAIAwDQYIKoZI\nhvcNAwICAUAwBwYFKw4DAgcwDQYIKoZIhvcNAwICASgwCgYIKoZIzj0EAwIERjBEAiBAZG1K\n53OPwHd+vVJPBGNEQdI/Vgj4oVa6vAPo9Ix0rwIgR9hhIDH13OtYVaY8fiqqNiQgqOOuu+yu\n/EbIspjYq60AAAAAAAA="
+}
+
+priv fn fixture_nested_p7m_b64() -> str {
+    "MIIJQQYJKoZIhvcNAQcCoIIJMjCCCS4CAQExDTALBglghkgBZQMEAgEwggWXBgkqhkiG9w0B\nBwGgggWIBIIFhDCCBYAGCSqGSIb3DQEHAqCCBXEwggVtAgEBMQ0wCwYJYIZIAWUDBAIBMDcG\nCSqGSIb3DQEHAaAqBChIZWxsbyBmcm9tIGJsb29kLWFzbjEgQ01TIHRlc3QgcGF5bG9hZCEK\noIIC+DCCAvQwggKboAMCAQICBwGis8TV5vcwCgYIKoZIzj0EAwIwgcIxCzAJBgNVBAYTAklU\nMRowGAYDVQQKDBFFeGFtcGxlIFRydXN0IE9yZzEVMBMGA1UECwwMVGVzdGluZyBVbml0MRww\nGgYDVQQDDBNFeGFtcGxlIFRlc3QgU2lnbmVyMRswGQYDVQQFExJUSU46SVQtMDAwMDAwMDAw\nMDAxDTALBgNVBCoMBFRlc3QxDzANBgNVBAQMBlNpZ25lcjElMCMGCSqGSIb3DQEJARYWc2ln\nbmVyQGV4YW1wbGUuaW52YWxpZDAeFw0yNjEyMjYwMDU1MzRaFw0zNjEyMjMwMDU1MzRaMIHC\nMQswCQYDVQQGEwJJVDEaMBgGA1UECgwRRXhhbXBsZSBUcnVzdCBPcmcxFTATBgNVBAsMDFRl\nc3RpbmcgVW5pdDEcMBoGA1UEAwwTRXhhbXBsZSBUZXN0IFNpZ25lcjEbMBkGA1UEBRMSVElO\nOklULTAwMDAwMDAwMDAwMQ0wCwYDVQQqDARUZXN0MQ8wDQYDVQQEDAZTaWduZXIxJTAjBgkq\nhkiG9w0BCQEWFnNpZ25lckBleGFtcGxlLmludmFsaWQwWTATBgcqhkjOPQIBBggqhkjOPQMB\nBwNCAAQDTqEQ3p645ehq2t7EX7PnS0NpWuD2iUDsyksyER/VeCWzslQQdPvQ8PAMjTntvEOe\nEuPL1mYVvrqzQtEiDvRXo3oweDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIGwDA5BgNV\nHREEMjAwghZzaWduZXIuZXhhbXBsZS5pbnZhbGlkgRZzaWduZXJAZXhhbXBsZS5pbnZhbGlk\nMB0GA1UdDgQWBBT5UEJb/0MX9WBfZTdXWTgd3wb1pTAKBggqhkjOPQQDAgNHADBEAiBCBWzL\nZCXVFPz+fbPpHyrvfDdYnC7bSOA0S6W3RMYzjgIgBj6Jm6yz+4RVMP1ZtMPdOfrh+0Qar383\nS6u6iUCr2gwxggIiMIICHgIBATCBzjCBwjELMAkGA1UEBhMCSVQxGjAYBgNVBAoMEUV4YW1w\nbGUgVHJ1c3QgT3JnMRUwEwYDVQQLDAxUZXN0aW5nIFVuaXQxHDAaBgNVBAMME0V4YW1wbGUg\nVGVzdCBTaWduZXIxGzAZBgNVBAUTElRJTjpJVC0wMDAwMDAwMDAwMDENMAsGA1UEKgwEVGVz\ndDEPMA0GA1UEBAwGU2lnbmVyMSUwIwYJKoZIhvcNAQkBFhZzaWduZXJAZXhhbXBsZS5pbnZh\nbGlkAgcBorPE1eb3MAsGCWCGSAFlAwQCAaCB5DAYBgkqhkiG9w0BCQMxCwYJKoZIhvcNAQcB\nMBwGCSqGSIb3DQEJBTEPFw0yNjEyMjYwMDU1MzRaMC8GCSqGSIb3DQEJBDEiBCC0t4Z1XlKz\nZUIYWhD40ymmpv0pL2aqGVuvYx68myzF2DB5BgkqhkiG9w0BCQ8xbDBqMAsGCWCGSAFlAwQB\nKjALBglghkgBZQMEARYwCwYJYIZIAWUDBAECMAoGCCqGSIb3DQMHMA4GCCqGSIb3DQMCAgIA\ngDANBggqhkiG9w0DAgIBQDAHBgUrDgMCBzANBggqhkiG9w0DAgIBKDAKBggqhkjOPQQDAgRI\nMEYCIQC002zoGC2k073W+DrOHfvu1wSeausI+Dy6zds4iHMpFAIhAJ3A+ZGI+ZlQsaiL/MdF\nYzpMguKOgJhDeX1mGkXSs5KpoIIB1zCCAdMwggF4oAMCAQICA0JCQjAKBggqhkjOPQQDAjBI\nMQswCQYDVQQGEwJJVDEaMBgGA1UECgwRRXhhbXBsZSBPdXRlciBPcmcxHTAbBgNVBAMMFE91\ndGVyIFdyYXBwZXIgU2lnbmVyMB4XDTI2MTIyNjAwNTUzNFoXDTM2MTIyMzAwNTUzNFowSDEL\nMAkGA1UEBhMCSVQxGjAYBgNVBAoMEUV4YW1wbGUgT3V0ZXIgT3JnMR0wGwYDVQQDDBRPdXRl\nciBXcmFwcGVyIFNpZ25lcjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABOJZUU7pnsyq879t\npAbv8HV9T1ffix+w5sTLqoz1fwXBUgKFaBPV7Yn1mzOFuZ/Iia8z/OzpZFnGl9NVtAcvUgqj\nUTBPMAwGA1UdEwEB/wQCMAAwIAYDVR0RBBkwF4IVb3V0ZXIuZXhhbXBsZS5pbnZhbGlkMB0G\nA1UdDgQWBBRn9gYao/wPSc1EokPj4PBxT0CsWzAKBggqhkjOPQQDAgNJADBGAiEAoQH1X/b8\nDfm8zws2cVfP3EgviHIHMif3PQKjtKOOKDoCIQCDVzAgwBG2MBRWaD6DfeD7HZlEKKY4wfbN\nXi26xc2EFDGCAaIwggGeAgEBME8wSDELMAkGA1UEBhMCSVQxGjAYBgNVBAoMEUV4YW1wbGUg\nT3V0ZXIgT3JnMR0wGwYDVQQDDBRPdXRlciBXcmFwcGVyIFNpZ25lcgIDQkJCMAsGCWCGSAFl\nAwQCAaCB5DAYBgkqhkiG9w0BCQMxCwYJKoZIhvcNAQcBMBwGCSqGSIb3DQEJBTEPFw0yNjEy\nMjYwMDU1MzRaMC8GCSqGSIb3DQEJBDEiBCAFtsompGocbKzG89CymI+TznbfcGzdQ0Ruuwhq\nDSqVozB5BgkqhkiG9w0BCQ8xbDBqMAsGCWCGSAFlAwQBKjALBglghkgBZQMEARYwCwYJYIZI\nAWUDBAECMAoGCCqGSIb3DQMHMA4GCCqGSIb3DQMCAgIAgDANBggqhkiG9w0DAgIBQDAHBgUr\nDgMCBzANBggqhkiG9w0DAgIBKDAKBggqhkjOPQQDAgRIMEYCIQCvz8QgaaTKo5PE4XCPKVj1\nphpE/j4yvE9u0mOX3NYlOQIhALVT+GJ6UaG4PDBFBl/3FmrdLHiyw8Sau/6nnaJvLiIx"
+}
+
+priv fn fixture_detached_p7m_b64() -> str {
+    "MIIFVAYJKoZIhvcNAQcCoIIFRTCCBUECAQExDTALBglghkgBZQMEAgEwCwYJKoZIhvcNAQcB\noIIC+DCCAvQwggKboAMCAQICBwGis8TV5vcwCgYIKoZIzj0EAwIwgcIxCzAJBgNVBAYTAklU\nMRowGAYDVQQKDBFFeGFtcGxlIFRydXN0IE9yZzEVMBMGA1UECwwMVGVzdGluZyBVbml0MRww\nGgYDVQQDDBNFeGFtcGxlIFRlc3QgU2lnbmVyMRswGQYDVQQFExJUSU46SVQtMDAwMDAwMDAw\nMDAxDTALBgNVBCoMBFRlc3QxDzANBgNVBAQMBlNpZ25lcjElMCMGCSqGSIb3DQEJARYWc2ln\nbmVyQGV4YW1wbGUuaW52YWxpZDAeFw0yNjEyMjYwMDU1MzRaFw0zNjEyMjMwMDU1MzRaMIHC\nMQswCQYDVQQGEwJJVDEaMBgGA1UECgwRRXhhbXBsZSBUcnVzdCBPcmcxFTATBgNVBAsMDFRl\nc3RpbmcgVW5pdDEcMBoGA1UEAwwTRXhhbXBsZSBUZXN0IFNpZ25lcjEbMBkGA1UEBRMSVElO\nOklULTAwMDAwMDAwMDAwMQ0wCwYDVQQqDARUZXN0MQ8wDQYDVQQEDAZTaWduZXIxJTAjBgkq\nhkiG9w0BCQEWFnNpZ25lckBleGFtcGxlLmludmFsaWQwWTATBgcqhkjOPQIBBggqhkjOPQMB\nBwNCAAQDTqEQ3p645ehq2t7EX7PnS0NpWuD2iUDsyksyER/VeCWzslQQdPvQ8PAMjTntvEOe\nEuPL1mYVvrqzQtEiDvRXo3oweDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIGwDA5BgNV\nHREEMjAwghZzaWduZXIuZXhhbXBsZS5pbnZhbGlkgRZzaWduZXJAZXhhbXBsZS5pbnZhbGlk\nMB0GA1UdDgQWBBT5UEJb/0MX9WBfZTdXWTgd3wb1pTAKBggqhkjOPQQDAgNHADBEAiBCBWzL\nZCXVFPz+fbPpHyrvfDdYnC7bSOA0S6W3RMYzjgIgBj6Jm6yz+4RVMP1ZtMPdOfrh+0Qar383\nS6u6iUCr2gwxggIiMIICHgIBATCBzjCBwjELMAkGA1UEBhMCSVQxGjAYBgNVBAoMEUV4YW1w\nbGUgVHJ1c3QgT3JnMRUwEwYDVQQLDAxUZXN0aW5nIFVuaXQxHDAaBgNVBAMME0V4YW1wbGUg\nVGVzdCBTaWduZXIxGzAZBgNVBAUTElRJTjpJVC0wMDAwMDAwMDAwMDENMAsGA1UEKgwEVGVz\ndDEPMA0GA1UEBAwGU2lnbmVyMSUwIwYJKoZIhvcNAQkBFhZzaWduZXJAZXhhbXBsZS5pbnZh\nbGlkAgcBorPE1eb3MAsGCWCGSAFlAwQCAaCB5DAYBgkqhkiG9w0BCQMxCwYJKoZIhvcNAQcB\nMBwGCSqGSIb3DQEJBTEPFw0yNjEyMjYwMDU1MzRaMC8GCSqGSIb3DQEJBDEiBCC0t4Z1XlKz\nZUIYWhD40ymmpv0pL2aqGVuvYx68myzF2DB5BgkqhkiG9w0BCQ8xbDBqMAsGCWCGSAFlAwQB\nKjALBglghkgBZQMEARYwCwYJYIZIAWUDBAECMAoGCCqGSIb3DQMHMA4GCCqGSIb3DQMCAgIA\ngDANBggqhkiG9w0DAgIBQDAHBgUrDgMCBzANBggqhkiG9w0DAgIBKDAKBggqhkjOPQQDAgRI\nMEYCIQCLrAYTflgPpkWIUKwYZqEVHaahb71e2RMkmGtcZsLCQQIhAL61JDsVY/IXtOvJLqzM\nhVYP8jzsIdf48wZglkbp8TYX"
+}
+
+priv fn expected_payload() -> str {
+    "Hello from blood-asn1 CMS test payload!\n"
+}
+
+test "x509_inspect_openssl_pem_and_der" {
+    let pem_bytes = std.bytes.of_str(fixture_cert_pem())
+    assert(detect_format(pem_bytes) == .Pem)
+    let cert = parse_x509(pem_bytes)?
+    assert(cert.version == 3)
+    assert(cert.serial_hex == "01a2b3c4d5e6f7")
+    assert(cert.signature_algorithm_oid == "1.2.840.10045.4.3.2")
+    assert(cert.subject_public_key_algorithm_oid == "1.2.840.10045.2.1")
+    assert(cert.subject.c == "IT")
+    assert(cert.subject.o == "Example Trust Org")
+    assert(cert.subject.ou == "Testing Unit")
+    assert(cert.subject.cn == "Example Test Signer")
+    assert(cert.subject.serial_number == "TIN:IT-00000000000")
+    assert(cert.subject.given_name == "Test")
+    assert(cert.subject.surname == "Signer")
+    assert(cert.subject.email == "signer@example.invalid")
+    assert(cert.issuer.cn == "Example Test Signer")
+    assert(cert.validity.not_before.starts_with("2026-12-26T"))
+    assert(cert.validity.not_after.starts_with("2036-12-23T"))
+    assert(cert.subject_alt_name.dns.len() == 1)
+    assert(cert.subject_alt_name.dns[0] == "signer.example.invalid")
+    assert(cert.subject_alt_name.emails.len() == 1)
+    assert(cert.subject_alt_name.emails[0] == "signer@example.invalid")
+
+    // Raw DER path yields identical fields
+    let der = base64_decode_str(fixture_cert_b64())?
+    assert(detect_format(der) == .Der)
+    let cert_der = parse_x509(der)?
+    assert(cert_der.serial_hex == cert.serial_hex)
+    assert(cert_der.subject.cn == cert.subject.cn)
+
+    // JSON serialization includes expected fields
+    let json = x509_to_json(cert)
+    assert(json.contains("\"version\":3"))
+    assert(json.contains("\"serial_hex\":\"01a2b3c4d5e6f7\""))
+    assert(json.contains("\"signer.example.invalid\""))
+    assert(json.contains("\"TIN:IT-00000000000\""))
+}
+
+test "cms_unwrap_der_p7m_openssl" {
+    let der = base64_decode_str(fixture_single_p7m_b64())?
+    assert(detect_format(der) == .Der)
+    assert(is_cms_signed_data(der))
+
+    let res = unwrap_p7m(der)?
+    assert(res.layers == 1)
+    assert(!res.detached)
+    assert(res.content_type_oid == OID_DATA)
+    assert(std.text.from_utf8(res.content)? == expected_payload())
+    assert(res.certificates.len() == 1)
+    assert(res.certificates[0].subject.cn == "Example Test Signer")
+    assert(res.cert_ders.len() == 1)
+    assert(res.cert_ders[0].len() > 100)
+}
+
+test "cms_unwrap_indefinite_ber_stream_p7m_openssl" {
+    let der = base64_decode_str(fixture_indef_p7m_b64())?
+    // Confirm genuine BER indefinite-length outer SEQUENCE (`0x30 0x80`)
+    assert(der[0] == 0x30)
+    assert(der[1] == 0x80)
+    assert(detect_format(der) == .Der)
+    assert(is_cms_signed_data(der))
+
+    let res = unwrap_p7m(der)?
+    assert(res.layers == 1)
+    assert(!res.detached)
+    assert(res.content_type_oid == OID_DATA)
+    assert(std.text.from_utf8(res.content)? == expected_payload())
+    assert(res.certificates.len() == 1)
+    assert(res.certificates[0].subject.serial_number == "TIN:IT-00000000000")
+}
+
+test "cms_unwrap_base64_and_pem_p7m" {
+    let b64_bytes = std.bytes.of_str(fixture_single_p7m_b64())
+    assert(detect_format(b64_bytes) == .Base64)
+    let r_b64 = unwrap_p7m(b64_bytes)?
+    assert(std.text.from_utf8(r_b64.content)? == expected_payload())
+    assert(r_b64.certificates.len() == 1)
+
+    let pem_bytes = std.bytes.of_str(fixture_single_p7m_pem())
+    assert(detect_format(pem_bytes) == .Pem)
+    let r_pem = unwrap_p7m(pem_bytes)?
+    assert(std.text.from_utf8(r_pem.content)? == expected_payload())
+    assert(r_pem.certificates.len() == 1)
+}
+
+test "cms_unwrap_nested_p7m_p7m_recursive" {
+    let nested = base64_decode_str(fixture_nested_p7m_b64())?
+    // Single layer yields the inner SignedData DER
+    let one = unwrap_p7m(nested)?
+    assert(one.layers == 1)
+    assert(is_cms_signed_data(one.content))
+    assert(one.certificates.len() == 1)
+    assert(one.certificates[0].subject.cn == "Outer Wrapper Signer")
+
+    // Recursive unwrap extracts the original payload and certs from both layers
+    let full = unwrap_p7m_recursive(nested)?
+    assert(full.layers == 2)
+    assert(!full.detached)
+    assert(std.text.from_utf8(full.content)? == expected_payload())
+    assert(full.certificates.len() == 2)
+    assert(full.certificates[0].subject.cn == "Outer Wrapper Signer")
+    assert(full.certificates[1].subject.cn == "Example Test Signer")
+
+    let meta = p7m_meta_to_json(full)
+    assert(meta.contains("\"layers\":2"))
+    assert(meta.contains("\"detached\":false"))
+    assert(meta.contains("\"Outer Wrapper Signer\""))
+    assert(meta.contains("\"Example Test Signer\""))
+}
+
+test "cms_unwrap_detached_p7m" {
+    let der = base64_decode_str(fixture_detached_p7m_b64())?
+    let res = unwrap_p7m(der)?
+    assert(res.detached)
+    assert(res.content.len() == 0)
+    assert(res.certificates.len() == 1)
+}
+
+/// Helper: wraps `inner` bytes in a minimal synthetic CMS SignedData envelope
+/// using indefinite-length BER encoding (`0x30 0x80` ... `0x00 0x00`).
+priv fn wrap_synthetic_ber_p7m(inner: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    // ContentInfo ::= SEQUENCE (indefinite)
+    out.push_bytes([0x30, 0x80])
+    // contentType = id-signedData (1.2.840.113549.1.7.2)
+    out.push_bytes([0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02])
+    // content [0] EXPLICIT (indefinite)
+    out.push_bytes([0xA0, 0x80])
+    // SignedData ::= SEQUENCE (indefinite)
+    out.push_bytes([0x30, 0x80])
+    // version INTEGER 1
+    out.push_bytes([0x02, 0x01, 0x01])
+    // digestAlgorithms SET {}
+    out.push_bytes([0x31, 0x00])
+    // encapContentInfo SEQUENCE (indefinite)
+    out.push_bytes([0x30, 0x80])
+    // eContentType = id-data (1.2.840.113549.1.7.1)
+    out.push_bytes([0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01])
+    // eContent [0] EXPLICIT constructed OCTET STRING (indefinite)
+    out.push_bytes([0xA0, 0x80, 0x24, 0x80])
+    // Split payload into two chunks if >= 2 bytes to exercise chunk concatenation
+    if inner.len() >= 2 {
+        let mid = inner.len() / 2
+        // Emit primitive OCTET STRING with DER definite length
+        push_der_octet_string(mut out, inner[0..mid])
+        push_der_octet_string(mut out, inner[mid..inner.len()])
+    } else {
+        push_der_octet_string(mut out, inner)
+    }
+    // EOC for 0x24, 0xA0 (eContent), 0x30 (encap), 0x30 (SignedData), 0xA0 (content), 0x30 (ContentInfo)
+    out.push_bytes([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_der_octet_string(mut out: std.bytes.Bytes, payload: [u8]) {
+    out.push_byte(0x04)
+    let n = payload.len()
+    if n < 0x80 {
+        out.push_byte(n.to_u8())
+    } else if n < 0x100 {
+        out.push_byte(0x81)
+        out.push_byte(n.to_u8())
+    } else {
+        out.push_byte(0x82)
+        out.push_byte(((n >> 8) & 0xFF).to_u8())
+        out.push_byte((n & 0xFF).to_u8())
+    }
+    out.push_bytes(payload)
+}
+
+test "cms_synthetic_ber_chunked_and_depth_limit" {
+    let payload = std.bytes.of_str("Chunked indefinite-length BER payload!")
+    let buf: Vec<u8> = payload
+    // Wrap 8 times -> succeeds at default limit 8
+    for i in 0..8 {
+        buf = wrap_synthetic_ber_p7m(buf)
+    }
+    let ok8 = unwrap_p7m_recursive(buf)?
+    assert(ok8.layers == 8)
+    assert(std.text.from_utf8(ok8.content)? == "Chunked indefinite-length BER payload!")
+
+    // Wrap a 9th time -> rejected with MaxUnwrapDepthExceeded
+    let too_deep = wrap_synthetic_ber_p7m(buf)
+    let rejected = try {
+        let _ = unwrap_p7m_recursive(too_deep)?
+        false
+    } catch {
+        Asn1Error.MaxUnwrapDepthExceeded { .. } => true
+        _ => ?
+    }
+    assert(rejected)
+}
+
+test "cms_and_x509_reject_malformed_inputs" {
+    let garbage: Vec<u8> = [0x30, 0x03, 0x02, 0x01, 0x01]
+    assert(!is_cms_signed_data(garbage))
+
+    let r_x509 = try { let _ = parse_x509(garbage)?; false } catch { Asn1Error.MissingField { .. } => true, _ => ? }
+    assert(r_x509)
+
+    let r_p7m = try { let _ = unwrap_p7m(garbage)?; false } catch { Asn1Error.MissingField { .. } => true, _ => ? }
+    assert(r_p7m)
+
+    // Truncated OpenSSL single.p7m
+    let valid = base64_decode_str(fixture_single_p7m_b64())?
+    let trunc = copy_slice(valid, 0, valid.len() / 2)
+    let r_trunc = try { let _ = unwrap_p7m(trunc)?; false } catch { Asn1Error.UnexpectedEof { .. } => true, _ => ? }
+    assert(r_trunc)
+}

@@ -1,0 +1,316 @@
+/// CMS / PKCS#7 SignedData (`.p7m`) unwrapper (RFC 5652).
+///
+/// Supports both definite-length DER and indefinite-length BER encodings
+/// (including constructed OCTET STRING chunks produced by Italian CAdES
+/// signers such as Aruba, InfoCert, and Namirial), nested `.p7m.p7m`
+/// envelopes up to `MAX_UNWRAP_DEPTH` (8), and auto-detection of raw DER,
+/// Base64, and PEM-wrapped inputs.
+///
+/// SECURITY DISCLAIMER: Structural unwrapping and inspection only.
+/// This module does NOT perform cryptographic signature verification,
+/// digest checking, certificate chain validation, or OCSP/CRL checks.
+namespace asn1
+
+/// Maximum nested `.p7m` SignedData layers unwrapped by `unwrap_p7m_recursive`.
+pub const MAX_UNWRAP_DEPTH: u64 = 8
+
+/// CMS `id-data` OID.
+pub const OID_DATA: str = "1.2.840.113549.1.7.1"
+/// CMS `id-signedData` OID.
+pub const OID_SIGNED_DATA: str = "1.2.840.113549.1.7.2"
+
+/// Result of unwrapping one or more CMS/PKCS#7 SignedData (`.p7m`) envelopes.
+pub struct P7mResult {
+    /// Extracted inner encapsulated content bytes.
+    pub content: Vec<u8>
+    /// `encapContentInfo.eContentType` OID of the innermost unwrapped envelope.
+    pub content_type_oid: str
+    /// All X.509 certificates embedded across unwrapped SignedData layers.
+    pub certificates: Vec<X509Cert>
+    /// Raw DER bytes of all embedded X.509 certificates (parallel to `certificates`).
+    pub cert_ders: Vec<Vec<u8>>
+    /// Number of CMS SignedData envelopes unwrapped (`1` for `.p7m`, `2` for `.p7m.p7m`).
+    pub layers: u64
+    /// True if the innermost `encapContentInfo.eContent` field was absent (detached signature).
+    pub detached: bool
+}
+
+/// Checks whether raw DER/BER bytes begin with a CMS `ContentInfo` whose
+/// `contentType` is `id-signedData` (`1.2.840.113549.1.7.2`).
+pub fn is_cms_signed_data_der(der: [u8]) -> bool {
+    try {
+        let root = parse_tlv(der, 0)?
+        if root.tag_class != .Universal || root.tag_number != 16 || !root.constructed {
+            return false
+        }
+        let cursor = child_cursor(root, 1)
+        let .Some(ct) = next_child(der, mut cursor)? else {
+            return false
+        }
+        let oid = decode_oid(der, ct)?
+        oid == OID_SIGNED_DATA
+    } catch {
+        Asn1Error.InputTooLarge { .. }
+        | Asn1Error.UnexpectedEof { .. }
+        | Asn1Error.InvalidTag { .. }
+        | Asn1Error.InvalidLength { .. }
+        | Asn1Error.MaxDepthExceeded { .. }
+        | Asn1Error.MaxUnwrapDepthExceeded { .. }
+        | Asn1Error.UnexpectedTag { .. }
+        | Asn1Error.MalformedValue { .. }
+        | Asn1Error.IntegerOverflow { .. }
+        | Asn1Error.InvalidBase64 { .. }
+        | Asn1Error.InvalidPem { .. }
+        | Asn1Error.NotSignedData { .. }
+        | Asn1Error.MissingField { .. }
+        | Asn1Error.Unsupported { .. }
+        | Asn1Error.TrailingData { .. } => false
+    }
+}
+
+/// Checks whether `input` (raw DER/BER, Base64, or PEM) is a CMS SignedData envelope.
+pub fn is_cms_signed_data(input: [u8]) -> bool {
+    if detect_format(input) == .Der {
+        return is_cms_signed_data_der(input)
+    }
+    try {
+        let der = decode_to_der(input)?
+        is_cms_signed_data_der(der)
+    } catch {
+        Asn1Error.InputTooLarge { .. }
+        | Asn1Error.UnexpectedEof { .. }
+        | Asn1Error.InvalidTag { .. }
+        | Asn1Error.InvalidLength { .. }
+        | Asn1Error.MaxDepthExceeded { .. }
+        | Asn1Error.MaxUnwrapDepthExceeded { .. }
+        | Asn1Error.UnexpectedTag { .. }
+        | Asn1Error.MalformedValue { .. }
+        | Asn1Error.IntegerOverflow { .. }
+        | Asn1Error.InvalidBase64 { .. }
+        | Asn1Error.InvalidPem { .. }
+        | Asn1Error.NotSignedData { .. }
+        | Asn1Error.MissingField { .. }
+        | Asn1Error.Unsupported { .. }
+        | Asn1Error.TrailingData { .. } => false
+    }
+}
+
+/// Extracts encapsulated `eContent` bytes from the `[0] EXPLICIT` wrapper inside `encapContentInfo`.
+priv fn extract_econtent(der: [u8], wrapper: Tlv, depth: u64) -> Vec<u8> fails { Asn1Error } {
+    if depth > MAX_DEPTH {
+        fail .MaxDepthExceeded { at: wrapper.header_start, limit: MAX_DEPTH }
+    }
+    let kids = iter_children_at_depth(der, wrapper, depth)?
+    if kids.len() == 0 {
+        return []
+    }
+    // RFC 5652: eContent is [0] EXPLICIT OCTET STRING (may be primitive 0x04 or constructed BER 0x24,
+    // definite or indefinite length). Some older tools place raw chunks directly inside [0].
+    let first = kids[0]
+    if kids.len() == 1 && first.tag_class == .Universal && first.tag_number == 4 {
+        return decode_octet_string_at_depth(der, first, depth)?
+    }
+    // Fallback: concatenate multiple sibling OCTET STRING chunks directly under [0].
+    let out = std.bytes.Bytes.new()
+    for i in 0..kids.len() {
+        let c = kids[i]
+        if c.tag_class == .Universal && c.tag_number == 4 {
+            let chunk = decode_octet_string_at_depth(der, c, depth)?
+            if chunk.len() > MAX_INPUT_BYTES - out.len() {
+                fail .InputTooLarge { len: out.len() + chunk.len(), limit: MAX_INPUT_BYTES }
+            }
+            out.push_bytes(chunk)
+        } else {
+            fail .UnexpectedTag { at: c.header_start, expected: TAG_OCTET_STRING, got: c.tag_byte }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Unwraps a single CMS/PKCS#7 SignedData envelope from raw DER/BER bytes.
+pub fn unwrap_p7m_der(der: [u8]) -> P7mResult fails { Asn1Error } {
+    check_input_size(der.len())?
+    let ci = parse_tlv(der, 0)?
+    if ci.tag_class != .Universal || ci.tag_number != 16 || !ci.constructed {
+        fail .UnexpectedTag { at: ci.header_start, expected: TAG_SEQUENCE, got: ci.tag_byte }
+    }
+    let ci_kids = iter_children_at_depth(der, ci, 1)?
+    if ci_kids.len() < 2 {
+        fail .MissingField { name: "ContentInfo contentType/content" }
+    }
+    let ct_oid = decode_oid(der, ci_kids[0])?
+    if ct_oid != OID_SIGNED_DATA {
+        fail .NotSignedData { oid: ct_oid }
+    }
+    let ci_content = ci_kids[1]
+    if !is_context_tag(ci_content, 0) || !ci_content.constructed {
+        fail .UnexpectedTag { at: ci_content.header_start, expected: 0xA0, got: ci_content.tag_byte }
+    }
+    let sd_kids_outer = iter_children_at_depth(der, ci_content, 2)?
+    if sd_kids_outer.len() == 0 {
+        fail .MissingField { name: "SignedData" }
+    }
+    let sd = sd_kids_outer[0]
+    if sd.tag_class != .Universal || sd.tag_number != 16 || !sd.constructed {
+        fail .UnexpectedTag { at: sd.header_start, expected: TAG_SEQUENCE, got: sd.tag_byte }
+    }
+
+    // SignedData ::= SEQUENCE {
+    //   version CMSVersion,
+    //   digestAlgorithms DigestAlgorithmIdentifiers,
+    //   encapContentInfo EncapsulatedContentInfo,
+    //   certificates [0] IMPLICIT CertificateSet OPTIONAL,
+    //   crls [1] IMPLICIT RevocationInfoChoices OPTIONAL,
+    //   signerInfos SignerInfos
+    // }
+    let sd_kids = iter_children_at_depth(der, sd, 3)?
+    if sd_kids.len() < 3 {
+        fail .MissingField { name: "SignedData fields (version, digestAlgorithms, encapContentInfo)" }
+    }
+
+    let encap = sd_kids[2]
+    if encap.tag_class != .Universal || encap.tag_number != 16 || !encap.constructed {
+        fail .UnexpectedTag { at: encap.header_start, expected: TAG_SEQUENCE, got: encap.tag_byte }
+    }
+    let encap_kids = iter_children_at_depth(der, encap, 4)?
+    if encap_kids.len() == 0 {
+        fail .MissingField { name: "encapContentInfo.eContentType" }
+    }
+    let econtent_type_oid = decode_oid(der, encap_kids[0])?
+    let content: Vec<u8> = []
+    let detached = true
+    if encap_kids.len() >= 2 && is_context_tag(encap_kids[1], 0) && encap_kids[1].constructed {
+        content = extract_econtent(der, encap_kids[1], 5)?
+        detached = false
+    }
+
+    // Extract embedded X.509 certificates from `SignedData.certificates` (`[0] IMPLICIT`).
+    let certificates: Vec<X509Cert> = []
+    let cert_ders: Vec<Vec<u8>> = []
+    for i in 3..sd_kids.len() {
+        let field = sd_kids[i]
+        if is_context_tag(field, 0) && field.constructed {
+            let cert_tlvs = iter_children_at_depth(der, field, 4)?
+            for j in 0..cert_tlvs.len() {
+                let ctlv = cert_tlvs[j]
+                // Skip non-X.509 attribute/other certificate choices (context-tagged).
+                if ctlv.tag_class == .Universal && ctlv.tag_number == 16 && ctlv.constructed {
+                    let parsed = try {
+                        parse_x509_slice(der, ctlv.header_start, ctlv.total_end)?
+                    } catch {
+                        Asn1Error.MalformedValue { .. }
+                        | Asn1Error.UnexpectedTag { .. }
+                        | Asn1Error.MissingField { .. }
+                        | Asn1Error.Unsupported { .. }
+                        | Asn1Error.UnexpectedEof { .. }
+                        | Asn1Error.InvalidTag { .. }
+                        | Asn1Error.InvalidLength { .. } => continue
+                        _ => ?
+                    }
+                    let raw = tlv_raw_bytes(der, ctlv)
+                    certificates.push(parsed)
+                    cert_ders.push(raw)
+                }
+            }
+        }
+    }
+
+    P7mResult {
+        content: content,
+        content_type_oid: econtent_type_oid,
+        certificates: certificates,
+        cert_ders: cert_ders,
+        layers: 1,
+        detached: detached,
+    }
+}
+
+/// Unwraps a single CMS/PKCS#7 SignedData (`.p7m`) envelope, auto-detecting
+/// raw DER/BER, Base64, or PEM input format.
+pub fn unwrap_p7m(input: [u8]) -> P7mResult fails { Asn1Error } {
+    let der = decode_to_der(input)?
+    unwrap_p7m_der(der)?
+}
+
+/// Recursively unwraps nested `.p7m.p7m` CMS SignedData envelopes up to `max_depth` layers.
+/// Collects embedded X.509 certificates from all layers (outer to inner).
+pub fn unwrap_p7m_recursive_with_limit(input: [u8], max_depth: u64) -> P7mResult fails { Asn1Error } {
+    if max_depth == 0 {
+        fail .MaxUnwrapDepthExceeded { limit: 0 }
+    }
+    let current = decode_to_der(input)?
+    let all_certs: Vec<X509Cert> = []
+    let all_cert_ders: Vec<Vec<u8>> = []
+    let layers: u64 = 0
+    let last_oid = ""
+    let last_detached = false
+
+    while true {
+        let res = unwrap_p7m_der(current)?
+        layers += 1
+        last_oid = res.content_type_oid
+        last_detached = res.detached
+
+        for i in 0..res.certificates.len() {
+            all_certs.push(res.certificates[i].clone())
+        }
+        for i in 0..res.cert_ders.len() {
+            all_cert_ders.push(res.cert_ders[i].clone())
+        }
+
+        if res.detached || res.content.len() == 0 {
+            return P7mResult {
+                content: res.content,
+                content_type_oid: last_oid,
+                certificates: all_certs,
+                cert_ders: all_cert_ders,
+                layers: layers,
+                detached: last_detached,
+            }
+        }
+
+        // Check if inner payload is itself another CMS SignedData envelope
+        // (supports DER/BER inner envelopes as well as Base64/PEM double-wrapped files).
+        let inner_is_cms = is_cms_signed_data(res.content)
+        if !inner_is_cms {
+            return P7mResult {
+                content: res.content,
+                content_type_oid: last_oid,
+                certificates: all_certs,
+                cert_ders: all_cert_ders,
+                layers: layers,
+                detached: last_detached,
+            }
+        }
+        if layers >= max_depth {
+            fail .MaxUnwrapDepthExceeded { limit: max_depth }
+        }
+        current = decode_to_der(res.content)?
+    }
+    fail .MaxUnwrapDepthExceeded { limit: max_depth }
+}
+
+/// Recursively unwraps nested `.p7m.p7m` CMS SignedData envelopes up to `MAX_UNWRAP_DEPTH` (8).
+pub fn unwrap_p7m_recursive(input: [u8]) -> P7mResult fails { Asn1Error } {
+    unwrap_p7m_recursive_with_limit(input, MAX_UNWRAP_DEPTH)?
+}
+
+/// Serializes CMS `.p7m` inspection metadata (excluding raw payload bytes) to JSON.
+pub fn p7m_meta_to_json(res: P7mResult) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("{\"content_type_oid\":")
+    push_json_str(mut out, res.content_type_oid)
+    out.push_str(",\"content_len\":")
+    out.push_u64(res.content.len())
+    out.push_str(",\"layers\":")
+    out.push_u64(res.layers)
+    out.push_str(",\"detached\":")
+    out.push_str(if res.detached { "true" } else { "false" })
+    out.push_str(",\"certificates\":[")
+    for i in 0..res.certificates.len() {
+        if i > 0 { out.push_byte(',') }
+        push_x509_json(mut out, res.certificates[i])
+    }
+    out.push_str("]}")
+    out.to_str() catch { std.Malformed { .. } => "{}" }
+}

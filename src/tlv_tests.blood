@@ -1,0 +1,165 @@
+namespace asn1
+
+test "tlv_definite_sequence_and_primitives" {
+    // SEQUENCE { INTEGER 42, BOOLEAN true, OID 1.2.840.113549.1.7.2, UTF8String "hi" }
+    let data: Vec<u8> = [
+        0x30, 0x15,
+        0x02, 0x01, 0x2A,
+        0x01, 0x01, 0xFF,
+        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02,
+        0x0C, 0x02, 'h', 'i',
+    ]
+    let root = parse_tlv(data, 0)?
+    assert(root.tag_byte == TAG_SEQUENCE)
+    assert(root.constructed)
+    assert(!root.indefinite)
+    assert(root.total_end == data.len())
+
+    let kids = iter_children(data, root)?
+    assert(kids.len() == 4)
+    assert(decode_integer_u64(data, kids[0])? == 42)
+    assert(decode_boolean(data, kids[1])?)
+    assert(decode_oid(data, kids[2])? == "1.2.840.113549.1.7.2")
+    assert(decode_string(data, kids[3])? == "hi")
+}
+
+test "tlv_indefinite_constructed_octet_string" {
+    // 0x24 0x80
+    //   0x04 0x03 "hel"
+    //   0x24 0x80
+    //     0x04 0x02 "lo"
+    //     0x04 0x01 "!"
+    //   0x00 0x00
+    // 0x00 0x00
+    let data: Vec<u8> = [
+        0x24, 0x80,
+        0x04, 0x03, 'h', 'e', 'l',
+        0x24, 0x80,
+        0x04, 0x02, 'l', 'o',
+        0x04, 0x01, '!',
+        0x00, 0x00,
+        0x00, 0x00,
+    ]
+    let root = parse_tlv(data, 0)?
+    assert(root.indefinite)
+    assert(root.total_end == data.len())
+    let oct = decode_octet_string(data, root)?
+    assert(std.text.from_utf8(oct)? == "hello!")
+}
+
+test "tlv_time_utc_and_generalized" {
+    let utc: Vec<u8> = [0x17, 0x0D, '2', '6', '1', '2', '2', '6', '0', '1', '0', '2', '0', '3', 'Z']
+    let t1 = parse_tlv(utc, 0)?
+    assert(decode_time(utc, t1)? == "2026-12-26T01:02:03Z")
+
+    let utc_1999: Vec<u8> = [0x17, 0x0D, '9', '9', '0', '1', '0', '2', '0', '3', '0', '4', '0', '5', 'Z']
+    let t2 = parse_tlv(utc_1999, 0)?
+    assert(decode_time(utc_1999, t2)? == "1999-01-02T03:04:05Z")
+
+    let gen: Vec<u8> = [0x18, 0x0F, '2', '0', '5', '5', '0', '6', '1', '5', '1', '2', '3', '0', '4', '5', 'Z']
+    let t3 = parse_tlv(gen, 0)?
+    assert(decode_time(gen, t3)? == "2055-06-15T12:30:45Z")
+}
+
+test "tlv_malformed_and_truncation" {
+    // Empty
+    let empty: Vec<u8> = []
+    let r0 = try { let _ = parse_tlv(empty, 0)?; false } catch { Asn1Error.UnexpectedEof { .. } => true, _ => ? }
+    assert(r0)
+
+    // Indefinite length on primitive tag (illegal in BER)
+    let bad_indef: Vec<u8> = [0x04, 0x80, 0x00, 0x00]
+    let r1 = try { let _ = parse_tlv(bad_indef, 0)?; false } catch { Asn1Error.InvalidLength { .. } => true, _ => ? }
+    assert(r1)
+
+    // Missing EOC
+    let no_eoc: Vec<u8> = [0x30, 0x80, 0x02, 0x01, 0x01]
+    let r2 = try { let _ = parse_tlv(no_eoc, 0)?; false } catch { Asn1Error.UnexpectedEof { .. } => true, _ => ? }
+    assert(r2)
+
+    // Definite length past EOF
+    let trunc: Vec<u8> = [0x04, 0x10, 0x01, 0x02]
+    let r3 = try { let _ = parse_tlv(trunc, 0)?; false } catch { Asn1Error.UnexpectedEof { .. } => true, _ => ? }
+    assert(r3)
+}
+
+test "tlv_strings_bmp_universal_teletex_ia5_printable" {
+    // BMPString "A€" = UTF-16BE 00 41 20 AC
+    let bmp: Vec<u8> = [0x1E, 0x04, 0x00, 0x41, 0x20, 0xAC]
+    let t_bmp = parse_tlv(bmp, 0)?
+    assert(decode_string(bmp, t_bmp)? == "A€")
+
+    // UniversalString "Aé" = UTF-32BE 00000041 000000E9
+    let uni: Vec<u8> = [0x1C, 0x08, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0xE9]
+    let t_uni = parse_tlv(uni, 0)?
+    assert(decode_string(uni, t_uni)? == "Aé")
+
+    // TeletexString (Latin-1 fallback) "café"
+    let t61: Vec<u8> = [0x14, 0x04, 'c', 'a', 'f', 0xE9]
+    let t_t61 = parse_tlv(t61, 0)?
+    assert(decode_string(t61, t_t61)? == "café")
+
+    // PrintableString & IA5String
+    let ps: Vec<u8> = [0x13, 0x02, 'I', 'T']
+    assert(decode_string(ps, parse_tlv(ps, 0)?)? == "IT")
+    let ia5: Vec<u8> = [0x16, 0x05, 'a', '@', 'b', '.', 'c']
+    assert(decode_string(ia5, parse_tlv(ia5, 0)?)? == "a@b.c")
+}
+
+test "tlv_integers_bitstring_high_tag_and_depth_limit" {
+    // Positive serial with leading 0x00 sign byte
+    let ser: Vec<u8> = [0x02, 0x03, 0x00, 0xAB, 0xCD]
+    assert(decode_integer_hex(ser, parse_tlv(ser, 0)?)? == "abcd")
+    assert(decode_integer_u64(ser, parse_tlv(ser, 0)?)? == 0xABCD)
+
+    // Negative i64 integers: -1 and -128
+    let neg1: Vec<u8> = [0x02, 0x01, 0xFF]
+    assert(decode_integer_i64(neg1, parse_tlv(neg1, 0)?)? == -1)
+    let neg128: Vec<u8> = [0x02, 0x01, 0x80]
+    assert(decode_integer_i64(neg128, parse_tlv(neg128, 0)?)? == -128)
+
+    // Primitive BIT STRING with 3 unused bits
+    let bs: Vec<u8> = [0x03, 0x03, 0x03, 0xF0, 0xF8]
+    let dec_bs = decode_bit_string(bs, parse_tlv(bs, 0)?)?
+    assert(dec_bs.unused_bits == 3)
+    assert(dec_bs.bytes.len() == 2)
+    assert(dec_bs.bytes[0] == 0xF0)
+
+    // Constructed BER BIT STRING
+    let cbs: Vec<u8> = [0x23, 0x80, 0x03, 0x02, 0x00, 0xAA, 0x03, 0x02, 0x04, 0xF0, 0x00, 0x00]
+    let dec_cbs = decode_bit_string(cbs, parse_tlv(cbs, 0)?)?
+    assert(dec_cbs.unused_bits == 4)
+    assert(dec_cbs.bytes.len() == 2)
+    assert(dec_cbs.bytes[0] == 0xAA)
+    assert(dec_cbs.bytes[1] == 0xF0)
+
+    // High-tag-number (tag 31 = 0x1F 0x1F, tag 200 = 0x1F 0x81 0x48)
+    let hi: Vec<u8> = [0x9F, 0x81, 0x48, 0x01, 0x77]
+    let t_hi = parse_tlv(hi, 0)?
+    assert(t_hi.tag_class == .Context)
+    assert(t_hi.tag_number == 200)
+    assert(t_hi.value_end - t_hi.value_start == 1)
+
+    // OID 2.5.4.3 (Common Name)
+    let oid_cn: Vec<u8> = [0x06, 0x03, 0x55, 0x04, 0x03]
+    assert(decode_oid(oid_cn, parse_tlv(oid_cn, 0)?)? == "2.5.4.3")
+
+    // Deeply nested indefinite BER exceeding MAX_DEPTH (64) rejected
+    let deep = std.bytes.Bytes.new()
+    for i in 0..70 {
+        deep.push_bytes([0x30, 0x80])
+    }
+    for i in 0..70 {
+        deep.push_bytes([0x00, 0x00])
+    }
+    let deep_vec = std.bytes.Bytes.into_vec(move deep)
+    let rejected = try {
+        let _ = parse_tlv(deep_vec, 0)?
+        false
+    } catch {
+        Asn1Error.MaxDepthExceeded { .. } => true
+        _ => ?
+    }
+    assert(rejected)
+}
+

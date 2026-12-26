@@ -1,0 +1,921 @@
+/// Bounded ASN.1 DER & BER TLV parser and primitive value decoders.
+///
+/// Supports definite short/long length encodings AND indefinite-length BER
+/// (`0x80` ... `0x00 0x00` EOC), including recursive concatenation of
+/// constructed BER OCTET STRING, BIT STRING, and character string chunks.
+/// Input size is bounded to 64 MiB and nesting depth is bounded to 64.
+namespace asn1
+
+/// Maximum accepted input size in bytes (64 MiB).
+pub const MAX_INPUT_BYTES: u64 = 67_108_864
+/// Maximum allowed ASN.1 nesting depth.
+pub const MAX_DEPTH: u64 = 64
+/// Maximum encoded OID content length in bytes.
+pub const MAX_OID_LEN: u64 = 256
+/// Maximum number of definite length octets supported (64-bit length).
+pub const MAX_LENGTH_BYTES: u64 = 8
+
+/// Common universal ASN.1 identifier octets (ITU-T X.690 §8).
+pub const TAG_EOC: u8 = 0x00
+pub const TAG_BOOLEAN: u8 = 0x01
+pub const TAG_INTEGER: u8 = 0x02
+pub const TAG_BIT_STRING: u8 = 0x03
+pub const TAG_OCTET_STRING: u8 = 0x04
+pub const TAG_NULL: u8 = 0x05
+pub const TAG_OID: u8 = 0x06
+pub const TAG_UTF8_STRING: u8 = 0x0C
+pub const TAG_NUMERIC_STRING: u8 = 0x12
+pub const TAG_PRINTABLE_STRING: u8 = 0x13
+pub const TAG_TELETEX_STRING: u8 = 0x14
+pub const TAG_IA5_STRING: u8 = 0x16
+pub const TAG_UTC_TIME: u8 = 0x17
+pub const TAG_GENERALIZED_TIME: u8 = 0x18
+pub const TAG_VISIBLE_STRING: u8 = 0x1A
+pub const TAG_GENERAL_STRING: u8 = 0x1B
+pub const TAG_UNIVERSAL_STRING: u8 = 0x1C
+pub const TAG_BMP_STRING: u8 = 0x1E
+pub const TAG_CONSTRUCTED_BIT_STRING: u8 = 0x23
+pub const TAG_CONSTRUCTED_OCTET_STRING: u8 = 0x24
+pub const TAG_SEQUENCE: u8 = 0x30
+pub const TAG_SET: u8 = 0x31
+
+/// ASN.1 tag class (top two bits of the identifier octet).
+@derive(Copy, Eq)
+pub enum TagClass {
+    Universal
+    Application
+    Context
+    Private
+}
+
+/// A parsed ASN.1 DER or BER Tag-Length-Value element referencing a byte buffer.
+@derive(Copy, Eq)
+pub struct Tlv {
+    /// First identifier octet as encoded on the wire.
+    pub tag_byte: u8
+    /// Tag class extracted from bits 8-7 of `tag_byte`.
+    pub tag_class: TagClass
+    /// True if the constructed bit (bit 6) is set.
+    pub constructed: bool
+    /// Decoded tag number (supports both low-tag 0..30 and high-tag-number base-128).
+    pub tag_number: u64
+    /// Byte offset of the first identifier octet.
+    pub header_start: u64
+    /// Byte offset of the first content octet.
+    pub value_start: u64
+    /// Exclusive byte offset of the last content octet (excludes EOC for indefinite length).
+    pub value_end: u64
+    /// Exclusive byte offset of the entire TLV (includes `0x00 0x00` EOC for indefinite length).
+    pub total_end: u64
+    /// True when encoded with BER indefinite length (`0x80` ... `0x00 0x00`).
+    pub indefinite: bool
+}
+
+/// A decoded ASN.1 BIT STRING value.
+pub struct BitString {
+    pub unused_bits: u8
+    pub bytes: Vec<u8>
+}
+
+/// Streaming cursor over immediate children of a constructed TLV.
+@derive(Copy)
+pub struct ChildCursor {
+    pub pos: u64
+    pub end: u64
+    pub depth: u64
+}
+
+/// Validates that `len` does not exceed `MAX_INPUT_BYTES`.
+pub fn check_input_size(len: u64) fails { Asn1Error } {
+    if len > MAX_INPUT_BYTES {
+        fail .InputTooLarge { len: len, limit: MAX_INPUT_BYTES }
+    }
+}
+
+/// True if `tlv` is a BER end-of-contents marker (`0x00 0x00`).
+pub fn is_eoc(tlv: Tlv) -> bool {
+    tlv.tag_byte == 0x00 && !tlv.indefinite && tlv.value_start == tlv.value_end && tlv.total_end - tlv.header_start == 2
+}
+
+/// True if `tlv` has class `Context` and the given tag number.
+pub fn is_context_tag(tlv: Tlv, num: u64) -> bool {
+    tlv.tag_class == .Context && tlv.tag_number == num
+}
+
+/// True if `tlv` has class `Universal` and the given tag number.
+pub fn is_universal_tag(tlv: Tlv, num: u64) -> bool {
+    tlv.tag_class == .Universal && tlv.tag_number == num
+}
+
+/// Creates a streaming cursor over the immediate children of `parent`.
+pub fn child_cursor(parent: Tlv, depth: u64) -> ChildCursor {
+    ChildCursor { pos: parent.value_start, end: parent.value_end, depth: depth }
+}
+
+/// Reads the next child TLV from `cursor`, or `.None` when exhausted.
+pub fn next_child(data: [u8], mut cursor: ChildCursor) -> Option<Tlv> fails { Asn1Error } {
+    if cursor.pos >= cursor.end {
+        return .None
+    }
+    let tlv = parse_tlv_slice(data, cursor.pos, cursor.end, cursor.depth)?
+    cursor.pos = tlv.total_end
+    .Some(tlv)
+}
+
+/// Parses a single TLV header (tag + length) starting at `offset` within `offset..end`.
+/// For indefinite-length values, scans forward to locate the matching `0x00 0x00` EOC
+/// while respecting `MAX_DEPTH`.
+priv fn parse_header_only(data: [u8], offset: u64, end: u64) -> (Tlv, bool) fails { Asn1Error } {
+    if offset >= end {
+        fail .UnexpectedEof { at: offset }
+    }
+    let tag_byte = data[offset]
+    let class_bits = tag_byte >> 6
+    let tag_class: TagClass = match class_bits {
+        0 => .Universal
+        1 => .Application
+        2 => .Context
+        _ => .Private
+    }
+    let constructed = (tag_byte & 0x20) != 0
+    let low_tag = (tag_byte & 0x1F).to_u64()
+
+    let pos: u64 = offset + 1
+    let tag_number: u64 = low_tag
+    if low_tag == 31 {
+        // High-tag-number form (base-128 big-endian, ITU-T X.690 §8.1.2.4)
+        let first = true
+        let acc: u64 = 0
+        let done = false
+        while !done {
+            if pos >= end {
+                fail .UnexpectedEof { at: pos }
+            }
+            let b = data[pos]
+            pos += 1
+            if first && b == 0x80 {
+                fail .InvalidTag { at: offset, detail: "non-minimal high tag number" }
+            }
+            first = false
+            if acc > (std.u64.MAX >> 7) {
+                fail .InvalidTag { at: offset, detail: "tag number overflows u64" }
+            }
+            acc = (acc << 7) | (b & 0x7F).to_u64()
+            if (b & 0x80) == 0 {
+                done = true
+            }
+        }
+        tag_number = acc
+    }
+
+    if pos >= end {
+        fail .UnexpectedEof { at: pos }
+    }
+    let len_byte = data[pos]
+    pos += 1
+
+    if len_byte < 0x80 {
+        let content_len = len_byte.to_u64()
+        if content_len > end - pos {
+            fail .UnexpectedEof { at: pos }
+        }
+        let val_end = pos + content_len
+        return (
+            Tlv {
+                tag_byte: tag_byte,
+                tag_class: tag_class,
+                constructed: constructed,
+                tag_number: tag_number,
+                header_start: offset,
+                value_start: pos,
+                value_end: val_end,
+                total_end: val_end,
+                indefinite: false,
+            },
+            false,
+        )
+    }
+
+    if len_byte == 0x80 {
+        // Indefinite length is only valid on constructed BER encodings (X.690 §8.1.3.6)
+        if !constructed {
+            fail .InvalidLength { at: offset, detail: "indefinite length requires constructed tag" }
+        }
+        return (
+            Tlv {
+                tag_byte: tag_byte,
+                tag_class: tag_class,
+                constructed: constructed,
+                tag_number: tag_number,
+                header_start: offset,
+                value_start: pos,
+                value_end: pos,
+                total_end: pos,
+                indefinite: true,
+            },
+            true,
+        )
+    }
+
+    if len_byte == 0xFF {
+        fail .InvalidLength { at: offset, detail: "reserved length octet 0xFF" }
+    }
+
+    let num_octets = (len_byte & 0x7F).to_u64()
+    if num_octets > MAX_LENGTH_BYTES {
+        fail .InvalidLength { at: offset, detail: "definite length exceeds 8 bytes" }
+    }
+    if num_octets > end - pos {
+        fail .UnexpectedEof { at: pos }
+    }
+    let content_len: u64 = 0
+    for i in 0..num_octets {
+        let b = data[pos + i].to_u64()
+        if content_len > (std.u64.MAX >> 8) {
+            fail .InvalidLength { at: offset, detail: "definite length overflows u64" }
+        }
+        content_len = (content_len << 8) | b
+    }
+    pos += num_octets
+    if content_len > end - pos {
+        fail .UnexpectedEof { at: pos }
+    }
+    let val_end = pos + content_len
+    (
+        Tlv {
+            tag_byte: tag_byte,
+            tag_class: tag_class,
+            constructed: constructed,
+            tag_number: tag_number,
+            header_start: offset,
+            value_start: pos,
+            value_end: val_end,
+            total_end: val_end,
+            indefinite: false,
+        },
+        false,
+    )
+}
+
+/// Parses one ASN.1 DER or BER TLV within `data[offset..end]`, enforcing `depth <= MAX_DEPTH`.
+/// Uses an explicit stack for indefinite-length BER scanning so recursion cannot overflow.
+pub fn parse_tlv_slice(data: [u8], offset: u64, end: u64, depth: u64) -> Tlv fails { Asn1Error } {
+    check_input_size(data.len())?
+    if end > data.len() {
+        fail .UnexpectedEof { at: data.len() }
+    }
+    if depth > MAX_DEPTH {
+        fail .MaxDepthExceeded { at: offset, limit: MAX_DEPTH }
+    }
+    let (root, is_indef) = parse_header_only(data, offset, end)?
+    if !is_indef {
+        return root
+    }
+
+    // Explicit stack of open indefinite-length frames: (header_start, value_start).
+    // Each nested definite constructed TLV is skipped in O(1); indefinite ones push a frame.
+    // Wait: we only need to track indefinite frames and definite frame end boundaries!
+    let open_end: Vec<u64> = [end]
+    let open_indef: Vec<bool> = [true]
+    let open_root_depth: u64 = depth
+    let cur = root.value_start
+
+    while open_indef.len() > 0 {
+        let top = open_indef.len() - 1
+        let frame_end = open_end[top]
+        let frame_indef = open_indef[top]
+
+        if !frame_indef && cur >= frame_end {
+            let _ = open_indef.pop() catch { NotFound { .. } => false }
+            let _ = open_end.pop() catch { NotFound { .. } => 0 }
+            continue
+        }
+        if cur >= frame_end {
+            fail .UnexpectedEof { at: cur }
+        }
+
+        // Check for EOC (`0x00 0x00`) inside an indefinite frame.
+        if frame_indef && data[cur] == 0x00 {
+            if cur + 1 >= frame_end {
+                fail .UnexpectedEof { at: cur }
+            }
+            if data[cur + 1] != 0x00 {
+                fail .InvalidLength { at: cur, detail: "EOC marker must have zero length" }
+            }
+            let _ = open_indef.pop() catch { NotFound { .. } => false }
+            let _ = open_end.pop() catch { NotFound { .. } => 0 }
+            if open_indef.len() == 0 {
+                return Tlv {
+                    tag_byte: root.tag_byte,
+                    tag_class: root.tag_class,
+                    constructed: root.constructed,
+                    tag_number: root.tag_number,
+                    header_start: root.header_start,
+                    value_start: root.value_start,
+                    value_end: cur,
+                    total_end: cur + 2,
+                    indefinite: true,
+                }
+            }
+            cur += 2
+            continue
+        }
+
+        let (child, child_indef) = parse_header_only(data, cur, frame_end)?
+        if child_indef {
+            let next_depth = open_root_depth + open_indef.len()
+            if next_depth > MAX_DEPTH {
+                fail .MaxDepthExceeded { at: cur, limit: MAX_DEPTH }
+            }
+            open_indef.push(true)
+            open_end.push(frame_end)
+            cur = child.value_start
+        } else {
+            cur = child.total_end
+        }
+    }
+
+    fail .UnexpectedEof { at: cur }
+}
+
+/// Parses one ASN.1 DER or BER TLV starting at `offset` in `data` (depth 0).
+pub fn parse_tlv(data: [u8], offset: u64) -> Tlv fails { Asn1Error } {
+    parse_tlv_slice(data, offset, data.len(), 0)?
+}
+
+/// Parses one ASN.1 DER or BER TLV starting at `offset` with explicit nesting depth.
+pub fn parse_tlv_at_depth(data: [u8], offset: u64, depth: u64) -> Tlv fails { Asn1Error } {
+    parse_tlv_slice(data, offset, data.len(), depth)?
+}
+
+/// Parses all immediate child TLVs of `parent` into a `Vec<Tlv>`.
+pub fn iter_children(data: [u8], parent: Tlv) -> Vec<Tlv> fails { Asn1Error } {
+    let out: Vec<Tlv> = []
+    let pos = parent.value_start
+    while pos < parent.value_end {
+        let child = parse_tlv_slice(data, pos, parent.value_end, 1)?
+        out.push(child)
+        pos = child.total_end
+    }
+    out
+}
+
+/// Parses all immediate child TLVs of `parent` while tracking absolute `depth`.
+pub fn iter_children_at_depth(data: [u8], parent: Tlv, depth: u64) -> Vec<Tlv> fails { Asn1Error } {
+    if depth > MAX_DEPTH {
+        fail .MaxDepthExceeded { at: parent.header_start, limit: MAX_DEPTH }
+    }
+    let out: Vec<Tlv> = []
+    let pos = parent.value_start
+    while pos < parent.value_end {
+        let child = parse_tlv_slice(data, pos, parent.value_end, depth)?
+        out.push(child)
+        pos = child.total_end
+    }
+    out
+}
+
+/// Copies `data[start..end]` into a new owned `Vec<u8>`.
+pub fn copy_slice(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(end - start)
+    b.push_bytes(data[start..end])
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Copies the raw value bytes of `tlv` into a new `Vec<u8>`.
+pub fn tlv_value_bytes(data: [u8], tlv: Tlv) -> Vec<u8> {
+    copy_slice(data, tlv.value_start, tlv.value_end)
+}
+
+/// Copies the full encoded TLV bytes (including tag, length, value, and EOC) into a new `Vec<u8>`.
+pub fn tlv_raw_bytes(data: [u8], tlv: Tlv) -> Vec<u8> {
+    copy_slice(data, tlv.header_start, tlv.total_end)
+}
+
+/// Encodes raw bytes as lowercase hexadecimal.
+pub fn bytes_to_hex(bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    let hex = "0123456789abcdef"
+    for i in 0..bytes.len() {
+        let v = bytes[i].to_u64()
+        b.push_byte(hex.byte(v >> 4))
+        b.push_byte(hex.byte(v & 0x0F))
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Decodes raw ASN.1 OID content octets into a canonical dotted decimal string
+/// (e.g. `"1.2.840.113549.1.7.2"`).
+pub fn decode_oid_bytes(bytes: [u8]) -> str fails { Asn1Error } {
+    if bytes.len() == 0 {
+        fail .MalformedValue { at: 0, detail: "empty OID" }
+    }
+    if bytes.len() > MAX_OID_LEN {
+        fail .MalformedValue { at: 0, detail: "OID exceeds max length" }
+    }
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 3)
+    let pos: u64 = 0
+    let first_arc = true
+
+    while pos < bytes.len() {
+        let start = pos
+        let val: u64 = 0
+        let first_sub_byte = true
+        let done = false
+        while !done {
+            if pos >= bytes.len() {
+                fail .MalformedValue { at: start, detail: "truncated OID subidentifier" }
+            }
+            let b = bytes[pos]
+            pos += 1
+            if first_sub_byte && b == 0x80 {
+                fail .MalformedValue { at: start, detail: "non-minimal OID subidentifier" }
+            }
+            first_sub_byte = false
+            if val > (std.u64.MAX >> 7) {
+                fail .MalformedValue { at: start, detail: "OID subidentifier overflows u64" }
+            }
+            val = (val << 7) | (b & 0x7F).to_u64()
+            if (b & 0x80) == 0 {
+                done = true
+            }
+        }
+        if first_arc {
+            first_arc = false
+            let a0: u64 = 0
+            let a1: u64 = 0
+            if val < 40 {
+                a0 = 0
+                a1 = val
+            } else if val < 80 {
+                a0 = 1
+                a1 = val - 40
+            } else {
+                a0 = 2
+                a1 = val - 80
+            }
+            out.push_u64(a0)
+            out.push_byte('.')
+            out.push_u64(a1)
+        } else {
+            out.push_byte('.')
+            out.push_u64(val)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => fail .MalformedValue { at: 0, detail: "OID UTF-8 error" } }
+}
+
+/// Decodes an ASN.1 OBJECT IDENTIFIER TLV into a canonical dotted decimal string.
+pub fn decode_oid(data: [u8], tlv: Tlv) -> str fails { Asn1Error } {
+    if tlv.tag_byte != TAG_OID {
+        fail .UnexpectedTag { at: tlv.header_start, expected: TAG_OID, got: tlv.tag_byte }
+    }
+    decode_oid_bytes(data[tlv.value_start..tlv.value_end])?
+}
+
+/// Decodes an ASN.1 BOOLEAN TLV.
+pub fn decode_boolean(data: [u8], tlv: Tlv) -> bool fails { Asn1Error } {
+    if tlv.tag_byte != TAG_BOOLEAN {
+        fail .UnexpectedTag { at: tlv.header_start, expected: TAG_BOOLEAN, got: tlv.tag_byte }
+    }
+    if tlv.value_end - tlv.value_start != 1 {
+        fail .MalformedValue { at: tlv.header_start, detail: "BOOLEAN must be 1 byte" }
+    }
+    data[tlv.value_start] != 0
+}
+
+/// Decodes an ASN.1 INTEGER TLV as raw big-endian two's-complement bytes.
+pub fn decode_integer_bytes(data: [u8], tlv: Tlv) -> Vec<u8> fails { Asn1Error } {
+    if tlv.tag_byte != TAG_INTEGER {
+        fail .UnexpectedTag { at: tlv.header_start, expected: TAG_INTEGER, got: tlv.tag_byte }
+    }
+    if tlv.value_end <= tlv.value_start {
+        fail .MalformedValue { at: tlv.header_start, detail: "empty INTEGER" }
+    }
+    copy_slice(data, tlv.value_start, tlv.value_end)
+}
+
+/// Decodes a non-negative ASN.1 INTEGER TLV into a `u64`.
+pub fn decode_integer_u64(data: [u8], tlv: Tlv) -> u64 fails { Asn1Error } {
+    let raw = decode_integer_bytes(data, tlv)?
+    if (raw[0] & 0x80) != 0 {
+        fail .MalformedValue { at: tlv.header_start, detail: "negative INTEGER cannot convert to u64" }
+    }
+    let start: u64 = 0
+    while start < raw.len() && raw[start] == 0 {
+        start += 1
+    }
+    if raw.len() - start > 8 {
+        fail .IntegerOverflow { at: tlv.header_start }
+    }
+    let acc: u64 = 0
+    for i in start..raw.len() {
+        acc = (acc << 8) | raw[i].to_u64()
+    }
+    acc
+}
+
+/// Decodes an ASN.1 INTEGER TLV into a signed `i64`.
+pub fn decode_integer_i64(data: [u8], tlv: Tlv) -> i64 fails { Asn1Error } {
+    let raw = decode_integer_bytes(data, tlv)?
+    if raw.len() > 8 {
+        // Allow leading 0x00 sign padding byte for positive 64-bit ints? No, > 2^63-1 overflows i64.
+        fail .IntegerOverflow { at: tlv.header_start }
+    }
+    let negative = (raw[0] & 0x80) != 0
+    let acc: u64 = if negative { std.u64.MAX } else { 0 }
+    for i in 0..raw.len() {
+        acc = (acc << 8) | raw[i].to_u64()
+    }
+    acc.to_i64()
+}
+
+/// Decodes an ASN.1 INTEGER TLV as lowercase hex (stripping a single leading `0x00`
+/// positive sign byte when followed by a byte with the high bit set, e.g. X.509 serials).
+pub fn decode_integer_hex(data: [u8], tlv: Tlv) -> str fails { Asn1Error } {
+    let raw = decode_integer_bytes(data, tlv)?
+    let start: u64 = 0
+    if raw.len() > 1 && raw[0] == 0x00 && (raw[1] & 0x80) != 0 {
+        start = 1
+    }
+    bytes_to_hex(raw[start..raw.len()])
+}
+
+/// Recursively collects bytes from a primitive or constructed BER OCTET STRING
+/// (or any constructed string type whose chunks share the same primitive tag).
+priv fn append_octet_chunks(data: [u8], tlv: Tlv, mut out: std.bytes.Bytes, depth: u64) fails { Asn1Error } {
+    if depth > MAX_DEPTH {
+        fail .MaxDepthExceeded { at: tlv.header_start, limit: MAX_DEPTH }
+    }
+    if !tlv.constructed {
+        let chunk_len = tlv.value_end - tlv.value_start
+        if chunk_len > MAX_INPUT_BYTES - out.len() {
+            fail .InputTooLarge { len: out.len() + chunk_len, limit: MAX_INPUT_BYTES }
+        }
+        out.push_bytes(data[tlv.value_start..tlv.value_end])
+        return
+    }
+    let pos = tlv.value_start
+    while pos < tlv.value_end {
+        let child = parse_tlv_slice(data, pos, tlv.value_end, depth + 1)?
+        if child.tag_class != .Universal || child.tag_number != 4 {
+            fail .UnexpectedTag { at: child.header_start, expected: TAG_OCTET_STRING, got: child.tag_byte }
+        }
+        append_octet_chunks(data, child, mut out, depth + 1)?
+        pos = child.total_end
+    }
+}
+
+/// Decodes an ASN.1 OCTET STRING TLV (primitive `0x04` OR constructed BER `0x24`,
+/// including indefinite-length nested chunks).
+pub fn decode_octet_string(data: [u8], tlv: Tlv) -> Vec<u8> fails { Asn1Error } {
+    if tlv.tag_class != .Universal || tlv.tag_number != 4 {
+        fail .UnexpectedTag { at: tlv.header_start, expected: TAG_OCTET_STRING, got: tlv.tag_byte }
+    }
+    let out = std.bytes.Bytes.new()
+    append_octet_chunks(data, tlv, mut out, 0)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decodes raw OCTET STRING content when the tag has already been stripped or is IMPLICIT.
+pub fn decode_octet_string_at_depth(data: [u8], tlv: Tlv, depth: u64) -> Vec<u8> fails { Asn1Error } {
+    let out = std.bytes.Bytes.new()
+    append_octet_chunks(data, tlv, mut out, depth)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Recursively collects bytes from a primitive or constructed BER BIT STRING.
+priv fn append_bit_string_chunks(data: [u8], tlv: Tlv, mut out: std.bytes.Bytes, depth: u64) -> u8 fails { Asn1Error } {
+    if depth > MAX_DEPTH {
+        fail .MaxDepthExceeded { at: tlv.header_start, limit: MAX_DEPTH }
+    }
+    if !tlv.constructed {
+        if tlv.value_end <= tlv.value_start {
+            fail .MalformedValue { at: tlv.header_start, detail: "empty BIT STRING" }
+        }
+        let unused = data[tlv.value_start]
+        if unused > 7 {
+            fail .MalformedValue { at: tlv.header_start, detail: "BIT STRING unused bits > 7" }
+        }
+        let payload_len = tlv.value_end - (tlv.value_start + 1)
+        if payload_len == 0 && unused != 0 {
+            fail .MalformedValue { at: tlv.header_start, detail: "empty BIT STRING with nonzero unused bits" }
+        }
+        if payload_len > MAX_INPUT_BYTES - out.len() {
+            fail .InputTooLarge { len: out.len() + payload_len, limit: MAX_INPUT_BYTES }
+        }
+        out.push_bytes(data[(tlv.value_start + 1)..tlv.value_end])
+        return unused
+    }
+    let last_unused: u8 = 0
+    let pos = tlv.value_start
+    while pos < tlv.value_end {
+        let child = parse_tlv_slice(data, pos, tlv.value_end, depth + 1)?
+        if child.tag_class != .Universal || child.tag_number != 3 {
+            fail .UnexpectedTag { at: child.header_start, expected: TAG_BIT_STRING, got: child.tag_byte }
+        }
+        last_unused = append_bit_string_chunks(data, child, mut out, depth + 1)?
+        pos = child.total_end
+    }
+    last_unused
+}
+
+/// Decodes an ASN.1 BIT STRING TLV (primitive `0x03` or constructed BER `0x23`).
+pub fn decode_bit_string(data: [u8], tlv: Tlv) -> BitString fails { Asn1Error } {
+    if tlv.tag_class != .Universal || tlv.tag_number != 3 {
+        fail .UnexpectedTag { at: tlv.header_start, expected: TAG_BIT_STRING, got: tlv.tag_byte }
+    }
+    let out = std.bytes.Bytes.new()
+    let unused = append_bit_string_chunks(data, tlv, mut out, 0)?
+    BitString { unused_bits: unused, bytes: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// Appends a Unicode scalar value encoded as UTF-8 into `out`.
+priv fn push_utf8_char(mut out: std.bytes.Bytes, codepoint: u32) {
+    if codepoint < 0x80 {
+        out.push_byte(codepoint.to_u8())
+    } else if codepoint < 0x800 {
+        out.push_byte((0xC0 | (codepoint >> 6)).to_u8())
+        out.push_byte((0x80 | (codepoint & 0x3F)).to_u8())
+    } else if codepoint < 0x10000 {
+        out.push_byte((0xE0 | (codepoint >> 12)).to_u8())
+        out.push_byte((0x80 | ((codepoint >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (codepoint & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (codepoint >> 18)).to_u8())
+        out.push_byte((0x80 | ((codepoint >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((codepoint >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (codepoint & 0x3F)).to_u8())
+    }
+}
+
+/// Recursively collects raw bytes from a primitive or constructed character string TLV.
+priv fn append_string_raw(data: [u8], tlv: Tlv, expected_num: u64, mut out: std.bytes.Bytes, depth: u64) fails { Asn1Error } {
+    if depth > MAX_DEPTH {
+        fail .MaxDepthExceeded { at: tlv.header_start, limit: MAX_DEPTH }
+    }
+    if !tlv.constructed {
+        let chunk_len = tlv.value_end - tlv.value_start
+        if chunk_len > MAX_INPUT_BYTES - out.len() {
+            fail .InputTooLarge { len: out.len() + chunk_len, limit: MAX_INPUT_BYTES }
+        }
+        out.push_bytes(data[tlv.value_start..tlv.value_end])
+        return
+    }
+    let pos = tlv.value_start
+    while pos < tlv.value_end {
+        let child = parse_tlv_slice(data, pos, tlv.value_end, depth + 1)?
+        if child.tag_class != .Universal || child.tag_number != expected_num {
+            fail .UnexpectedTag { at: child.header_start, expected: expected_num.to_u8(), got: child.tag_byte }
+        }
+        append_string_raw(data, child, expected_num, mut out, depth + 1)?
+        pos = child.total_end
+    }
+}
+
+/// Decodes UTF-16BE bytes (ASN.1 BMPString) into a UTF-8 `str`.
+priv fn decode_bmp_bytes(raw: [u8], at: u64) -> str fails { Asn1Error } {
+    if (raw.len() & 1) != 0 {
+        fail .MalformedValue { at: at, detail: "BMPString has odd byte length" }
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let u1 = (raw[i].to_u32() << 8) | raw[i + 1].to_u32()
+        i += 2
+        if u1 >= 0xD800 && u1 <= 0xDBFF {
+            if i + 2 > raw.len() {
+                fail .MalformedValue { at: at, detail: "unpaired high surrogate in BMPString" }
+            }
+            let u2 = (raw[i].to_u32() << 8) | raw[i + 1].to_u32()
+            i += 2
+            if u2 < 0xDC00 || u2 > 0xDFFF {
+                fail .MalformedValue { at: at, detail: "invalid low surrogate in BMPString" }
+            }
+            let cp = 0x10000 + (((u1 - 0xD800) << 10) | (u2 - 0xDC00))
+            push_utf8_char(mut out, cp)
+        } else if u1 >= 0xDC00 && u1 <= 0xDFFF {
+            fail .MalformedValue { at: at, detail: "unexpected low surrogate in BMPString" }
+        } else {
+            push_utf8_char(mut out, u1)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => fail .MalformedValue { at: at, detail: "invalid UTF-8 from BMPString" } }
+}
+
+/// Decodes UTF-32BE bytes (ASN.1 UniversalString) into a UTF-8 `str`.
+priv fn decode_universal_bytes(raw: [u8], at: u64) -> str fails { Asn1Error } {
+    if (raw.len() & 3) != 0 {
+        fail .MalformedValue { at: at, detail: "UniversalString length not multiple of 4" }
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let cp = (raw[i].to_u32() << 24)
+            | (raw[i + 1].to_u32() << 16)
+            | (raw[i + 2].to_u32() << 8)
+            | raw[i + 3].to_u32()
+        i += 4
+        if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            fail .MalformedValue { at: at, detail: "invalid scalar in UniversalString" }
+        }
+        push_utf8_char(mut out, cp)
+    }
+    out.to_str() catch { std.Malformed { .. } => fail .MalformedValue { at: at, detail: "invalid UTF-8 from UniversalString" } }
+}
+
+/// Decodes Latin-1 / ISO-8859-1 bytes (fallback for TeletexString/T61String) into UTF-8.
+priv fn decode_latin1_bytes(raw: [u8], at: u64) -> str fails { Asn1Error } {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        push_utf8_char(mut out, raw[i].to_u32())
+    }
+    out.to_str() catch { std.Malformed { .. } => fail .MalformedValue { at: at, detail: "invalid UTF-8 from TeletexString" } }
+}
+
+/// Decodes an ASN.1 character string TLV into a UTF-8 `str`.
+/// Supports UTF8String, PrintableString, IA5String, NumericString, VisibleString,
+/// GeneralString, TeletexString/T61String (Latin-1), BMPString (UTF-16BE), and
+/// UniversalString (UTF-32BE), including constructed BER chunks.
+pub fn decode_string(data: [u8], tlv: Tlv) -> str fails { Asn1Error } {
+    if tlv.tag_class != .Universal {
+        fail .MalformedValue { at: tlv.header_start, detail: "expected universal string tag" }
+    }
+    let raw_buf = std.bytes.Bytes.new()
+    append_string_raw(data, tlv, tlv.tag_number, mut raw_buf, 0)?
+    let raw = std.bytes.Bytes.into_vec(move raw_buf)
+    match tlv.tag_number {
+        12 => {
+            std.text.from_utf8(raw) catch {
+                std.Malformed { .. } => fail .MalformedValue { at: tlv.header_start, detail: "invalid UTF8String" }
+            }
+        }
+        18 | 19 | 22 | 26 | 27 => {
+            // Validate 7-bit ASCII for IA5/Printable/Numeric/Visible; tolerate high bytes as Latin-1 only on GeneralString
+            for i in 0..raw.len() {
+                if tlv.tag_number != 27 && raw[i] >= 0x80 {
+                    fail .MalformedValue { at: tlv.header_start, detail: "non-ASCII byte in ASCII string type" }
+                }
+            }
+            if tlv.tag_number == 27 {
+                decode_latin1_bytes(raw, tlv.header_start)?
+            } else {
+                std.text.from_utf8(raw) catch {
+                    std.Malformed { .. } => fail .MalformedValue { at: tlv.header_start, detail: "invalid string bytes" }
+                }
+            }
+        }
+        20 => decode_latin1_bytes(raw, tlv.header_start)?
+        30 => decode_bmp_bytes(raw, tlv.header_start)?
+        28 => decode_universal_bytes(raw, tlv.header_start)?
+        _ => fail .Unsupported { detail: "unsupported string tag ${tlv.tag_number}" }
+    }
+}
+
+/// Parses `n` ASCII digits starting at `off` in `bytes`.
+priv fn parse_digits(bytes: [u8], off: u64, n: u64, at: u64) -> u64 fails { Asn1Error } {
+    if off + n > bytes.len() {
+        fail .MalformedValue { at: at, detail: "truncated timestamp" }
+    }
+    let v: u64 = 0
+    for i in 0..n {
+        let b = bytes[off + i]
+        if b < '0' || b > '9' {
+            fail .MalformedValue { at: at, detail: "non-digit in timestamp" }
+        }
+        v = v * 10 + (b - '0').to_u64()
+    }
+    v
+}
+
+/// Pushes a 2-digit zero-padded decimal value.
+priv fn push_2d(mut out: std.bytes.Bytes, v: u64) {
+    let zero: u64 = 48
+    out.push_byte((zero + (v / 10)).to_u8())
+    out.push_byte((zero + (v % 10)).to_u8())
+}
+
+/// Pushes a 4-digit zero-padded decimal value.
+priv fn push_4d(mut out: std.bytes.Bytes, v: u64) {
+    push_2d(mut out, v / 100)
+    push_2d(mut out, v % 100)
+}
+
+/// Formats parsed date/time components into ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ` or with offset).
+priv fn format_iso8601(
+    year: u64,
+    month: u64,
+    day: u64,
+    hour: u64,
+    minute: u64,
+    second: u64,
+    frac: [u8],
+    tz_sign: u8,
+    tz_hour: u64,
+    tz_min: u64,
+    at: u64,
+) -> str fails { Asn1Error } {
+    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 {
+        fail .MalformedValue { at: at, detail: "timestamp field out of range" }
+    }
+    if tz_hour > 23 || tz_min > 59 {
+        fail .MalformedValue { at: at, detail: "timezone offset out of range" }
+    }
+    let out = std.bytes.Bytes.with_capacity(32)
+    push_4d(mut out, year)
+    out.push_byte('-')
+    push_2d(mut out, month)
+    out.push_byte('-')
+    push_2d(mut out, day)
+    out.push_byte('T')
+    push_2d(mut out, hour)
+    out.push_byte(':')
+    push_2d(mut out, minute)
+    out.push_byte(':')
+    push_2d(mut out, second)
+    if frac.len() > 0 {
+        out.push_byte('.')
+        out.push_bytes(frac)
+    }
+    if tz_sign == 'Z' || (tz_hour == 0 && tz_min == 0) {
+        out.push_byte('Z')
+    } else {
+        out.push_byte(tz_sign)
+        push_2d(mut out, tz_hour)
+        out.push_byte(':')
+        push_2d(mut out, tz_min)
+    }
+    out.to_str() catch { std.Malformed { .. } => fail .MalformedValue { at: at, detail: "timestamp UTF-8 error" } }
+}
+
+/// Parses an ASN.1 UTCTime (`0x17`) or GeneralizedTime (`0x18`) TLV into an ISO-8601 string.
+/// UTCTime applies RFC 5280 §4.1.2.5.1 year pivot (`>= 50` -> `19xx`, `< 50` -> `20xx`).
+pub fn decode_time(data: [u8], tlv: Tlv) -> str fails { Asn1Error } {
+    let raw = data[tlv.value_start..tlv.value_end]
+    let at = tlv.header_start
+    let is_utc = tlv.tag_byte == TAG_UTC_TIME
+    if !is_utc && tlv.tag_byte != TAG_GENERALIZED_TIME {
+        fail .UnexpectedTag { at: at, expected: TAG_UTC_TIME, got: tlv.tag_byte }
+    }
+    let pos: u64 = 0
+    let year: u64 = 0
+    if is_utc {
+        let yy = parse_digits(raw, pos, 2, at)?
+        pos += 2
+        year = if yy >= 50 { 1900 + yy } else { 2000 + yy }
+    } else {
+        year = parse_digits(raw, pos, 4, at)?
+        pos += 4
+    }
+    let month = parse_digits(raw, pos, 2, at)?
+    pos += 2
+    let day = parse_digits(raw, pos, 2, at)?
+    pos += 2
+    let hour = parse_digits(raw, pos, 2, at)?
+    pos += 2
+    let minute = parse_digits(raw, pos, 2, at)?
+    pos += 2
+    let second: u64 = 0
+    if pos < raw.len() && raw[pos] >= '0' && raw[pos] <= '9' {
+        second = parse_digits(raw, pos, 2, at)?
+        pos += 2
+    }
+    let frac_start = pos
+    let frac_end = pos
+    if !is_utc && pos < raw.len() && raw[pos] == '.' {
+        pos += 1
+        frac_start = pos
+        while pos < raw.len() && raw[pos] >= '0' && raw[pos] <= '9' {
+            pos += 1
+        }
+        if pos == frac_start {
+            fail .MalformedValue { at: at, detail: "empty fractional seconds" }
+        }
+        frac_end = pos
+    }
+    let tz_sign: u8 = 'Z'
+    let tz_hour: u64 = 0
+    let tz_min: u64 = 0
+    if pos < raw.len() {
+        let c = raw[pos]
+        if c == 'Z' {
+            pos += 1
+            tz_sign = 'Z'
+        } else if c == '+' || c == '-' {
+            tz_sign = c
+            pos += 1
+            tz_hour = parse_digits(raw, pos, 2, at)?
+            pos += 2
+            tz_min = parse_digits(raw, pos, 2, at)?
+            pos += 2
+        } else {
+            fail .MalformedValue { at: at, detail: "unexpected timezone suffix" }
+        }
+    } else {
+        fail .MalformedValue { at: at, detail: "missing timezone suffix" }
+    }
+    if pos != raw.len() {
+        fail .MalformedValue { at: at, detail: "trailing characters in timestamp" }
+    }
+    format_iso8601(year, month, day, hour, minute, second, raw[frac_start..frac_end], tz_sign, tz_hour, tz_min, at)?
+}

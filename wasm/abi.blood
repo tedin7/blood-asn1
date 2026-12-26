@@ -1,0 +1,165 @@
+/// Exported WebAssembly and C ABI entry points over pure `asn1`.
+///
+/// Pure-Blood callers depend on `asn1` without FFI authority or callbacks;
+/// native/wasm `--emit cdylib` builds root at `wasm_asn1`.
+///
+/// Return value convention for buffer-writing functions:
+/// - `>= 0`: number of bytes written to `out`
+/// - `-1`: malformed input / parse error
+/// - `-2`: output buffer `out` is too small (when `needed` is passed, it holds required length)
+/// - `-3`: input exceeds maximum size limit (64 MiB)
+/// - `-4`: nesting or unwrap depth limit exceeded
+/// - `-5`: input is not CMS SignedData
+/// - `-6`: unsupported ASN.1 construct
+namespace wasm_asn1
+
+@export("ASN1_ABI_VERSION")
+pub const ABI_VERSION: u32 = 1
+
+@export("ASN1_OK")
+pub const STATUS_OK: i64 = 0
+@export("ASN1_ERR_MALFORMED")
+pub const STATUS_MALFORMED: i64 = -1
+@export("ASN1_ERR_BUFFER_TOO_SMALL")
+pub const STATUS_BUFFER_TOO_SMALL: i64 = -2
+@export("ASN1_ERR_TOO_LARGE")
+pub const STATUS_TOO_LARGE: i64 = -3
+@export("ASN1_ERR_DEPTH")
+pub const STATUS_DEPTH: i64 = -4
+@export("ASN1_ERR_NOT_SIGNED_DATA")
+pub const STATUS_NOT_SIGNED_DATA: i64 = -5
+@export("ASN1_ERR_UNSUPPORTED")
+pub const STATUS_UNSUPPORTED: i64 = -6
+
+priv fn map_err(err: asn1.Asn1Error) -> i64 {
+    match err {
+        .InputTooLarge { .. } => STATUS_TOO_LARGE
+        .MaxDepthExceeded { .. } | .MaxUnwrapDepthExceeded { .. } => STATUS_DEPTH
+        .NotSignedData { .. } => STATUS_NOT_SIGNED_DATA
+        .Unsupported { .. } => STATUS_UNSUPPORTED
+        _ => STATUS_MALFORMED
+    }
+}
+
+priv fn write_out(src: [u8], mut out: [u8]) -> i64 {
+    if src.len() > out.len() {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    src.len().to_i64()
+}
+
+priv fn write_str_out(s: str, mut out: [u8]) -> i64 {
+    if s.len() > out.len() {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    for i in 0..s.len() {
+        out[i] = s.byte(i)
+    }
+    s.len().to_i64()
+}
+
+/// Returns the ABI version (`1`).
+@export("asn1_abi_version")
+pub fn c_abi_version() -> u32 { ABI_VERSION }
+
+/// Detects the encoding format of `input`: `0` = DER/BER, `1` = Base64, `2` = PEM.
+@export("asn1_detect_format")
+pub fn c_detect_format(input: [u8]) -> i32 {
+    match asn1.detect_format(input) {
+        .Der => 0
+        .Base64 => 1
+        .Pem => 2
+    }
+}
+
+/// Decodes Base64 `input` into `out`.
+@export("asn1_base64_decode")
+pub fn c_base64_decode(input: [u8], mut out: [u8]) -> i64 {
+    try {
+        let decoded = asn1.base64_decode(input)?
+        write_out(decoded, mut out)
+    } catch {
+        e => map_err(e)
+    }
+}
+
+/// Encodes raw `input` bytes as standard Base64 UTF-8 into `out`.
+@export("asn1_base64_encode")
+pub fn c_base64_encode(input: [u8], mut out: [u8]) -> i64 {
+    let encoded = asn1.base64_encode(input)
+    write_str_out(encoded, mut out)
+}
+
+/// Decodes the first PEM block in `input` into `out`.
+@export("asn1_pem_decode")
+pub fn c_pem_decode(input: [u8], mut out: [u8]) -> i64 {
+    try {
+        let block = asn1.pem_decode(input)?
+        write_out(block.bytes, mut out)
+    } catch {
+        e => map_err(e)
+    }
+}
+
+/// Decodes raw ASN.1 OID content octets into a canonical dotted UTF-8 string in `out`.
+@export("asn1_decode_oid")
+pub fn c_decode_oid(bytes: [u8], mut out: [u8]) -> i64 {
+    try {
+        let s = asn1.decode_oid_bytes(bytes)?
+        write_str_out(s, mut out)
+    } catch {
+        e => map_err(e)
+    }
+}
+
+/// Unwraps one CMS/PKCS#7 SignedData (`.p7m`) layer and writes the encapsulated payload to `out`.
+@export("asn1_unwrap_p7m")
+pub fn c_unwrap_p7m(input: [u8], mut out: [u8]) -> i64 {
+    try {
+        let res = asn1.unwrap_p7m(input)?
+        write_out(res.content, mut out)
+    } catch {
+        e => map_err(e)
+    }
+}
+
+/// Recursively unwraps nested `.p7m.p7m` envelopes (up to depth 8) and writes the inner payload to `out`.
+@export("asn1_unwrap_p7m_recursive")
+pub fn c_unwrap_p7m_recursive(input: [u8], mut out: [u8]) -> i64 {
+    try {
+        let res = asn1.unwrap_p7m_recursive(input)?
+        write_out(res.content, mut out)
+    } catch {
+        e => map_err(e)
+    }
+}
+
+/// Inspects an X.509 certificate (DER/BER, Base64, or PEM) and writes JSON metadata to `out`.
+/// Structural inspection only — performs NO signature or revocation verification.
+@export("asn1_inspect_x509_json")
+pub fn c_inspect_x509_json(input: [u8], mut out: [u8]) -> i64 {
+    try {
+        let cert = asn1.parse_x509(input)?
+        let json = asn1.x509_to_json(cert)
+        write_str_out(json, mut out)
+    } catch {
+        e => map_err(e)
+    }
+}
+
+/// Recursively unwraps a CMS `.p7m` envelope (up to depth 8) and writes JSON metadata
+/// (content_type_oid, content_len, layers, detached, certificates) to `out`.
+/// Structural inspection only — performs NO signature or revocation verification.
+@export("asn1_inspect_p7m_json")
+pub fn c_inspect_p7m_json(input: [u8], mut out: [u8]) -> i64 {
+    try {
+        let res = asn1.unwrap_p7m_recursive(input)?
+        let json = asn1.p7m_meta_to_json(res)
+        write_str_out(json, mut out)
+    } catch {
+        e => map_err(e)
+    }
+}

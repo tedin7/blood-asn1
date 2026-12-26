@@ -1,0 +1,73 @@
+namespace asn1
+
+test "base64_roundtrip_and_whitespace" {
+    let cases = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    let expected = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    for i in 0..cases.len() {
+        let raw = std.bytes.of_str(cases[i])
+        let enc = base64_encode(raw)
+        assert(enc == expected[i])
+        let dec = base64_decode_str(enc)?
+        assert(std.text.from_utf8(dec)? == cases[i])
+    }
+
+    // Ignores whitespace/newlines
+    let messy = "  Zm9v\r\n  YmFy\t\n"
+    let dec = base64_decode_str(messy)?
+    assert(std.text.from_utf8(dec)? == "foobar")
+}
+
+test "base64_rejects_invalid_inputs" {
+    let bad = ["Zm9v!", "Zg=", "Zg==a", "a"]
+    for i in 0..bad.len() {
+        let failed = try {
+            let _ = base64_decode_str(bad[i])?
+            false
+        } catch {
+            Asn1Error.InvalidBase64 { .. } => true
+            _ => ?
+        }
+        assert(failed)
+    }
+}
+
+test "pem_encode_decode_single_and_bundle" {
+    let payload = std.bytes.of_str("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ--0123456789")
+    let pem = pem_encode("CERTIFICATE", payload)
+    assert(pem.starts_with("-----BEGIN CERTIFICATE-----\n"))
+    assert(pem.ends_with("-----END CERTIFICATE-----\n"))
+    let block = pem_decode_str(pem)?
+    assert(block.label == "CERTIFICATE")
+    assert(block.bytes == payload)
+
+    // Multiple PEM blocks (chain bundle)
+    let p2 = std.bytes.of_str("second-cert")
+    let bundle = "preamble\n$pem\n${pem_encode("PKCS7", p2)}"
+    let all = pem_decode_all(std.bytes.of_str(bundle))?
+    assert(all.len() == 2)
+    assert(all[0].label == "CERTIFICATE")
+    assert(all[1].label == "PKCS7")
+    assert(all[1].bytes == p2)
+
+    // Mismatched END label rejected
+    let mismatched = "-----BEGIN CERTIFICATE-----\nZm9v\n-----END PRIVATE KEY-----\n"
+    let rejected = try {
+        let _ = pem_decode_str(mismatched)?
+        false
+    } catch {
+        Asn1Error.InvalidPem { .. } => true
+        _ => ?
+    }
+    assert(rejected)
+}
+
+test "detect_format_distinguishes_der_base64_pem" {
+    let der: Vec<u8> = [0x30, 0x05, 0x02, 0x01, 0x01, 0x05, 0x00]
+    assert(detect_format(der) == .Der)
+    let b64 = base64_encode(der)
+    assert(detect_format(std.bytes.of_str(b64)) == .Base64)
+    let pem = pem_encode("CMS", der)
+    assert(detect_format(std.bytes.of_str(pem)) == .Pem)
+    assert(decode_to_der(std.bytes.of_str(b64))? == der)
+    assert(decode_to_der(std.bytes.of_str(pem))? == der)
+}

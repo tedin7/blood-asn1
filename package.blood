@@ -1,0 +1,11 @@
+/// `asn1`: pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec,
+/// CMS/PKCS#7 SignedData (`.p7m`) unwrapper, and X.509 v3 certificate inspector.
+///
+/// Structural parsing and inspection only — does NOT perform cryptographic
+/// signature verification or live OCSP/CRL revocation checks.
+Package {
+    name: "asn1"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+}
