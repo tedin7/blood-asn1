@@ -46,7 +46,7 @@ Independent project — **not** part of the official Blood distribution. Built w
 ## Installation
 
 ```sh
-blood pkg add github:tedin7/blood-asn1@v0.1.0
+blood pkg add github:tedin7/blood-asn1@v0.1.1 --name asn1
 ```
 
 No `caps` or `grants` are required for the core `asn1` package.
