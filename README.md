@@ -1,5 +1,7 @@
 # blood-asn1
 
+[![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-asn1.svg)](https://bloodpkg.org/pkg/tedin7/blood-asn1/)
+
 Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 SignedData (`.p7m`) unwrapper, and X.509 v3 certificate inspector written in [Blood](https://github.com/anomalyco/blood).
 
 Independent project — **not** part of the official Blood distribution. Built with AI assistance and verified with Blood `0.0.19` against OpenSSL `3.5.9` fixtures.
