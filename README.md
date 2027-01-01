@@ -1,14 +1,51 @@
-# ceralacca
+<p align="center">
+  <a href="https://tedin7.github.io/ceralacca/">
+    <img src="site/headline.png" alt="ceralacca — Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 (.p7m) unwrapper, and X.509 v3 certificate inspector in Blood. Structural inspection only." width="838">
+  </a>
+</p>
 
-[![BloodPkg](https://bloodpkg.org/badge/tedin7/ceralacca.svg)](https://bloodpkg.org/pkg/tedin7/ceralacca/)
+<p align="center">
+  <a href="https://tedin7.github.io/ceralacca/"><strong>Live Site &amp; Interactive Demo</strong></a> &middot;
+  <a href="https://github.com/tedin7/ceralacca/actions/workflows/ci.yml">CI</a> &middot;
+  <a href="docs/ROADMAP.md">Roadmap</a> &middot;
+  <a href="CONTRIBUTING.md">Contributing</a> &middot;
+  <a href="SECURITY.md">Security</a> &middot;
+  <a href="llms.txt">llms.txt</a>
+</p>
 
-[![CI](https://github.com/tedin7/ceralacca/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/ceralacca/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 (.p7m) unwrapper, and X.509 v3 certificate inspector in Blood. Structural inspection only.
 
-Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 SignedData (`.p7m`) unwrapper, and X.509 v3 certificate inspector written in [Blood](https://github.com/anomalyco/blood).
+## Install
 
-Independent project — **not** part of the official Blood distribution. Built with AI assistance and verified with Blood `0.0.19` against OpenSSL `3.5.9` fixtures.
+```sh
+blood pkg add github:tedin7/ceralacca@v0.1.1 --name asn1
+```
 
-> **Security disclaimer:** This library performs **structural parsing and inspection only**. It does **not** perform cryptographic signature verification, digest checking, certificate chain validation, trust-anchor verification, or live OCSP/CRL revocation checks. Do not treat unwrapped payloads or parsed certificate fields as cryptographically authenticated.
+## You Need | You Write
+
+| You need | You write |
+| --- | --- |
+| Auto-detect DER, Base64, or PEM input | `asn1.decode_to_der(input)` |
+| Unwrap nested `.p7m.p7m` envelopes | `asn1.unwrap_p7m_recursive(input)` |
+| Serialize `.p7m` metadata as JSON | `asn1.p7m_meta_to_json(res)` |
+| Inspect X.509 v3 cert & Italian CF/VATIT | `asn1.parse_x509(input)` -> `asn1.x509_to_json(cert)` |
+| Stream-parse bounded TLV children | `asn1.parse_tlv(data)` / `asn1.iter_children(tlv)` |
+
+## Agent Skill
+
+```sh
+npx skills add tedin7/ceralacca
+```
+
+## Help Build It
+
+Pick a scoped task from [open issues](https://github.com/tedin7/ceralacca/issues) or paste into your coding agent:
+
+```text
+Clone https://github.com/tedin7/ceralacca, read AGENTS.md and JOIN.md, pick an open issue, and run blood check --all-errors and BLOOD_NO_VERDICT_CACHE=1 blood test before opening a PR.
+```
+
+---
 
 ## Capabilities & Safety
 

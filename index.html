@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ceralacca — Pure Blood ASN.1, .p7m CAdES &amp; X.509 Inspector</title>
+  <meta name="description" content="Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 (.p7m) unwrapper, and X.509 v3 certificate inspector in Blood. Structural inspection only.">
+  <link rel="canonical" href="https://tedin7.github.io/ceralacca/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ceralacca — Digital Envelope &amp; X.509 Inspector">
+  <meta property="og:description" content="Peel open streaming indefinite-length BER .p7m envelopes emitted by Italian CAdES signers. caps: [], zero unsafe, plus WASM.">
+  <meta property="og:url" content="https://tedin7.github.io/ceralacca/">
+  <meta property="og:image" content="https://tedin7.github.io/ceralacca/site/share.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="ceralacca — Digital Envelope &amp; X.509 Inspector">
+  <meta name="twitter:description" content="Bounded ASN.1 DER/BER TLV parser, .p7m unwrapper, and X.509 v3 inspector in Blood.">
+  <meta name="twitter:image" content="https://tedin7.github.io/ceralacca/site/share.png">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%23f8f4ec'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%239f1239'/%3E%3Ccircle cx='32' cy='32' r='16' fill='none' stroke='%23f8e6ea' stroke-width='2'/%3E%3Ctext x='32' y='38' font-family='Georgia,serif' font-size='18' font-weight='bold' text-anchor='middle' fill='%23f8e6ea'%3EC7%3C/text%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #f8f4ec;
+      --panel: #efe8d8;
+      --card: #f4eee1;
+      --ink: #261f1a;
+      --mut: #574a3e;
+      --carm: #9f1239;
+      --carm-bg: #f8e5ea;
+      --gold: #a16207;
+      --gold-txt: #784905;
+      --gold-bg: #f5e9cb;
+      --bdr: #d4c4a8;
+      --serif: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font-family: var(--serif); font-size: 16px; line-height: 1.6; overflow-x: hidden; }
+    a { color: var(--carm); text-decoration: none; border-bottom: 1px solid #d5889d; }
+    a:hover { color: var(--ink); border-bottom-color: var(--ink); }
+    code, pre { font-family: var(--mono); }
+    .outer { max-width: 980px; margin: 18px auto; padding: 0 14px 48px; }
+    .frame { border: 2px solid var(--bdr); outline: 1px solid var(--gold); outline-offset: -8px; background: var(--bg); padding: 34px 28px 40px; }
+    .masthead { text-align: center; border-bottom: 1px solid var(--bdr); padding-bottom: 24px; margin-bottom: 28px; }
+    .kicker { font-family: var(--mono); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--gold-txt); }
+    h1 { font-size: clamp(2.5rem, 5.5vw, 4rem); line-height: 1.05; margin: 10px 0 8px; letter-spacing: -0.02em; color: var(--ink); }
+    .subtitle { font-style: italic; font-size: 19px; color: var(--mut); max-width: 58ch; margin: 0 auto 18px; }
+    .nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; font-family: var(--mono); font-size: 12.5px; }
+    .disclaimer { background: var(--gold-bg); border: 1px solid var(--gold); border-left: 4px solid var(--carm); padding: 13px 16px; margin: 22px 0; font-size: 14.5px; color: var(--ink); }
+    .disclaimer strong { color: var(--carm); }
+    .hero-grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: 24px; align-items: start; margin-bottom: 30px; }
+    .cmd { display: flex; gap: 8px; align-items: stretch; background: var(--panel); border: 1px solid var(--bdr); padding: 6px; margin-bottom: 12px; }
+    .cmd code { flex: 1; padding: 9px 8px; font-size: 12.8px; color: var(--ink); overflow-x: auto; white-space: nowrap; }
+    .btn { min-height: 44px; padding: 0 15px; background: var(--carm); color: #fdf2f4; border: 1px solid var(--carm); font-family: var(--mono); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+    .btn:hover { background: #7f0e2d; }
+    .btn-gold { background: var(--panel); color: var(--ink); border: 1px solid var(--gold); }
+    .btn-gold:hover { background: var(--gold-bg); }
+    .limits { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 12px; }
+    .limit { background: var(--card); border: 1px solid var(--bdr); padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    .limit strong { display: block; color: var(--carm); font-size: 14px; }
+    .video-box { background: var(--panel); border: 1.5px solid var(--bdr); padding: 8px; }
+    .video-bar { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; font-family: var(--mono); font-size: 12px; color: var(--mut); }
+    video { display: block; width: 100%; height: auto; border: 1px solid var(--bdr); }
+    section { margin-top: 36px; }
+    h2 { font-size: 1.45rem; margin: 0 0 12px; color: var(--ink); border-bottom: 1px solid var(--bdr); padding-bottom: 6px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .tab { min-height: 44px; padding: 0 14px; background: var(--panel); border: 1px solid var(--bdr); color: var(--ink); font-family: var(--mono); font-size: 12.5px; cursor: pointer; }
+    .tab.active { background: var(--carm); color: #fdf2f4; border-color: var(--carm); font-weight: 700; }
+    .peeler { background: var(--panel); border: 1px solid var(--bdr); padding: 16px; display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; }
+    .node { display: block; width: 100%; text-align: left; background: var(--bg); border: 1px solid var(--bdr); padding: 9px 12px; margin-bottom: 7px; font-family: var(--mono); font-size: 12.5px; color: var(--ink); cursor: pointer; min-height: 42px; }
+    .node:hover, .node.sel { border-color: var(--carm); background: var(--carm-bg); }
+    .detail { background: var(--bg); border: 1px solid var(--gold); padding: 14px; font-size: 14.5px; }
+    .detail h3 { margin: 0 0 8px; font-size: 16px; color: var(--carm); font-family: var(--mono); }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--bdr); }
+    th, td { padding: 11px 14px; border-bottom: 1px solid var(--bdr); text-align: left; vertical-align: top; }
+    th { background: var(--panel); font-family: var(--mono); font-size: 12px; color: var(--gold-txt); text-transform: uppercase; }
+    td code { font-size: 12.5px; color: var(--carm); }
+    .issues { display: grid; gap: 10px; }
+    .issue { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--bdr); padding: 12px 14px; }
+    footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--bdr); font-family: var(--mono); font-size: 12px; color: var(--mut); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+    @media (max-width: 780px) {
+      .frame { padding: 24px 16px 30px; outline-offset: -5px; }
+      .hero-grid, .peeler { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 440px) {
+      .limits { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="outer">
+    <div class="frame">
+      <header class="masthead">
+        <div class="kicker">ASN.1 DER/BER &middot; CMS / PKCS#7 (.p7m) &middot; X.509 v3 &middot; Blood</div>
+        <h1>ceralacca</h1>
+        <p class="subtitle">A pure, bounded digital-envelope inspector written in Blood — peeling open streaming indefinite-length BER <code>.p7m</code> envelopes with zero unsafe code and zero dependencies.</p>
+        <nav class="nav">
+          <a href="https://github.com/tedin7/ceralacca">GitHub</a>
+          <a href="https://github.com/tedin7/ceralacca/blob/main/docs/ROADMAP.md">Roadmap</a>
+          <a href="https://github.com/tedin7/ceralacca/blob/main/CONTRIBUTING.md">Contributing</a>
+          <a href="https://github.com/tedin7/ceralacca/blob/main/SECURITY.md">Security</a>
+          <a href="https://github.com/tedin7/ceralacca/blob/main/llms.txt">llms.txt</a>
+        </nav>
+      </header>
+
+      <div class="disclaimer">
+        <strong>Honest Security Disclaimer:</strong> <code>ceralacca</code> performs <strong>structural parsing and inspection only</strong>. It does <strong>not</strong> verify cryptographic signatures, digests, certificate chains, trust anchors, or OCSP/CRL revocation status. Never treat unwrapped payloads as cryptographically authenticated.
+      </div>
+
+      <div class="hero-grid">
+        <div>
+          <div class="cmd">
+            <code id="installCmd">blood pkg add github:tedin7/ceralacca@v0.1.1 --name asn1</code>
+            <button class="btn" type="button" data-copy="installCmd">COPY</button>
+          </div>
+          <p style="margin:10px 0 12px;color:var(--mut);">Core package <code>asn1</code> declares <code>caps: []</code>, zero FFI, and zero external dependencies. Optional <code>wasm_asn1</code> builds a standalone <code>cdylib</code> for browsers.</p>
+          <div class="limits">
+            <div class="limit"><strong>64 MiB</strong>MAX_INPUT_BYTES</div>
+            <div class="limit"><strong>64</strong>MAX_DEPTH</div>
+            <div class="limit"><strong>8</strong>MAX_UNWRAP_DEPTH</div>
+            <div class="limit"><strong>256 B</strong>MAX_OID_LEN</div>
+          </div>
+        </div>
+        <div class="video-box">
+          <div class="video-bar">
+            <span>demo.mp4 &middot; Peeling a CAdES .p7m envelope</span>
+            <button class="btn btn-gold" id="vidToggle" type="button" style="min-height:32px;padding:0 10px;font-size:11px;">PAUSE</button>
+          </div>
+          <video id="demoVid" autoplay loop muted playsinline preload="metadata" poster="site/share.png" width="800" height="450">
+            <source src="site/demo.mp4" type="video/mp4">
+          </video>
+        </div>
+      </div>
+
+      <section>
+        <h2>Interactive Envelope Inspector</h2>
+        <p style="color:var(--mut);margin-top:0;">Select a fixture shape and click any ASN.1 layer to inspect how <code>ceralacca</code> decodes it structurally.</p>
+        <div class="tabs" role="tablist">
+          <button class="tab active" type="button" data-fix="ber">Streaming BER .p7m</button>
+          <button class="tab" type="button" data-fix="nested">Nested .p7m.p7m</button>
+          <button class="tab" type="button" data-fix="x509">Italian X.509 RDN</button>
+        </div>
+        <div class="peeler">
+          <div id="treeNodes"></div>
+          <div class="detail" id="nodeDetail"></div>
+        </div>
+      </section>
+
+      <section>
+        <h2>You Need &nbsp;|&nbsp; You Write</h2>
+        <table>
+          <thead><tr><th>You need</th><th>You write</th></tr></thead>
+          <tbody>
+            <tr><td>Auto-detect DER, Base64, or PEM input</td><td><code>asn1.decode_to_der(input)</code></td></tr>
+            <tr><td>Unwrap nested <code>.p7m.p7m</code> envelopes</td><td><code>asn1.unwrap_p7m_recursive(input)</code></td></tr>
+            <tr><td>Serialize envelope metadata to JSON</td><td><code>asn1.p7m_meta_to_json(res)</code></td></tr>
+            <tr><td>Parse X.509 v3 certificate &amp; Italian CF</td><td><code>asn1.parse_x509(input)</code> &rarr; <code>asn1.x509_to_json(cert)</code></td></tr>
+            <tr><td>Stream-parse ASN.1 children safely</td><td><code>asn1.parse_tlv(data)</code> / <code>asn1.iter_children(tlv)</code></td></tr>
+            <tr><td>Compile WebAssembly inspector module</td><td><code>blood build wasm --target wasm32-unknown-unknown --emit cdylib --release -o dist/asn1.wasm</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Install Agent Skill</h2>
+        <div class="cmd">
+          <code id="skillCmd">npx skills add tedin7/ceralacca</code>
+          <button class="btn" type="button" data-copy="skillCmd">COPY</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Send Your Agent</h2>
+        <div class="issues" id="issuesList"></div>
+      </section>
+
+      <footer>
+        <span>ceralacca &middot; Package <code>asn1</code> (<code>caps: []</code>) &middot; Verified vs OpenSSL 3.5.9 fixtures</span>
+        <span>MIT License &middot; <a href="https://github.com/tedin7/ceralacca">github.com/tedin7/ceralacca</a></span>
+      </footer>
+    </div>
+  </div>
+
+  <script>
+    const FIXTURES = {
+      ber: [
+        { label: "0x30 SEQUENCE [len: 0x80 indef]", tag: "0x30 (Constructed SEQUENCE)", desc: "Streaming indefinite-length BER envelope typical of Aruba, InfoCert, and Namirial CAdES signers. Scanned via explicit stack up to MAX_DEPTH = 64 until 0x00 0x00 EOC." },
+        { label: "  ├─ 0x06 OID 1.2.840.113549.1.7.2", tag: "OID_SIGNED_DATA", desc: "Identifies CMS/PKCS#7 SignedData contentType. Verified structurally by is_cms_signed_data_der()." },
+        { label: "  ├─ 0xA0 encapContentInfo.eContent", tag: "Constructed OCTET STRING (0x24)", desc: "Chunked BER octet strings are recursively concatenated up to MAX_INPUT_BYTES (64 MiB). Detached signatures set detached: true." },
+        { label: "  └─ 0xA0 certificates[0] -> X.509", tag: "[0] IMPLICIT CertificateSet", desc: "Extracted for structural inspection only. No signature, digest, trust chain, or OCSP/CRL check is performed." }
+      ],
+      nested: [
+        { label: "Layer 1: 0x30 SignedData (.p7m.p7m)", tag: "Outer Envelope (depth 1 / 8)", desc: "unwrap_p7m_recursive() unwraps the outer countersignature envelope and records embedded X.509 certs." },
+        { label: "  ├─ Layer 2: 0x30 SignedData (.p7m)", tag: "Inner Envelope (depth 2 / 8)", desc: "Detects CMS SignedData inside eContent and unwraps again, bounded by MAX_UNWRAP_DEPTH = 8." },
+        { label: "  └─ Payload: application bytes", tag: "Innermost Content", desc: "Returns raw bytes once eContent is no longer a CMS SignedData structure. Still unverified cryptographically!" }
+      ],
+      x509: [
+        { label: "TBSCertificate (v3, serial hex)", tag: "X.509 Version 3", desc: "Extracts version (1/2/3), canonical lowercase serial hex, and signature algorithm OID." },
+        { label: "  ├─ RDN 2.5.4.5 serialNumber", tag: "Codice Fiscale (TINIT-...)", desc: "Decodes UTF8String / PrintableString / T61String / BMPString (UTF-16BE with surrogates) and UniversalString." },
+        { label: "  ├─ RDN 2.5.4.97 organizationIdentifier", tag: "eIDAS Org ID (VATIT-...)", desc: "Preserved in DistinguishedName alongside CN, O, OU, C, givenName, surname, emailAddress, and full entries." },
+        { label: "  └─ Validity + SubjectAltName", tag: "ISO-8601 + DNS/Email", desc: "UTCTime (RFC 5280 pivot) and GeneralizedTime normalized to ISO-8601, plus SAN DNS names and email addresses." }
+      ]
+    };
+    const FALLBACK_ISSUES = [
+      { number: 3, title: "Expose CMS SignerInfo algorithm OIDs and signingTime metadata (structural only)", html_url: "https://github.com/tedin7/ceralacca/issues/3" },
+      { number: 2, title: "Extract SubjectAltName IPv4/IPv6 entries alongside DNS and emails", html_url: "https://github.com/tedin7/ceralacca/issues/2" },
+      { number: 1, title: "Parse X.509 BasicConstraints and KeyUsage extensions in src/x509.blood", html_url: "https://github.com/tedin7/ceralacca/issues/1" }
+    ];
+    function copyText(text, btn) {
+      navigator.clipboard.writeText(text).then(() => {
+        const old = btn.textContent; btn.textContent = "COPIED";
+        setTimeout(() => { btn.textContent = old; }, 1200);
+      }).catch(() => {});
+    }
+    document.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => {
+      const el = document.getElementById(b.getAttribute("data-copy"));
+      if (el) copyText(el.textContent.trim(), b);
+    }));
+    const vid = document.getElementById("demoVid");
+    const vidBtn = document.getElementById("vidToggle");
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      vid.pause(); vidBtn.textContent = "PLAY";
+    }
+    vidBtn.addEventListener("click", () => {
+      if (vid.paused) { vid.play(); vidBtn.textContent = "PAUSE"; }
+      else { vid.pause(); vidBtn.textContent = "PLAY"; }
+    });
+
+    function showFixture(key) {
+      const nodes = FIXTURES[key];
+      const list = document.getElementById("treeNodes");
+      const det = document.getElementById("nodeDetail");
+      list.innerHTML = "";
+      nodes.forEach((n, idx) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "node" + (idx === 0 ? " sel" : "");
+        b.textContent = n.label;
+        b.addEventListener("click", () => {
+          list.querySelectorAll(".node").forEach(x => x.classList.remove("sel"));
+          b.classList.add("sel");
+          det.innerHTML = `<h3>${n.tag}</h3><p style="margin:0;">${n.desc}</p><p style="margin:10px 0 0;font-style:italic;color:var(--gold-txt);font-size:13.5px;">Structural inspection only — no cryptographic signature verification.</p>`;
+        });
+        list.appendChild(b);
+      });
+      det.innerHTML = `<h3>${nodes[0].tag}</h3><p style="margin:0;">${nodes[0].desc}</p><p style="margin:10px 0 0;font-style:italic;color:var(--gold-txt);font-size:13.5px;">Structural inspection only — no cryptographic signature verification.</p>`;
+    }
+    document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
+      t.classList.add("active");
+      showFixture(t.getAttribute("data-fix"));
+    }));
+    showFixture("ber");
+
+    function renderIssues(list) {
+      const box = document.getElementById("issuesList");
+      box.innerHTML = "";
+      list.slice(0, 6).forEach(it => {
+        const prompt = `Clone https://github.com/tedin7/ceralacca, read JOIN.md and CONTRIBUTING.md, then solve issue #${it.number} ("${it.title}"). Run blood check --all-errors and BLOOD_NO_VERDICT_CACHE=1 blood test before proposing a PR.`;
+        const row = document.createElement("div");
+        row.className = "issue";
+        row.innerHTML = `<div><strong><a href="${it.html_url}">#${it.number} ${it.title.replace(/</g,"&lt;")}</a></strong><div style="font-family:var(--mono);font-size:12px;color:var(--mut);">open issue &middot; tedin7/ceralacca</div></div>`;
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn btn-gold"; b.textContent = "COPY PROMPT";
+        b.addEventListener("click", () => copyText(prompt, b));
+        row.appendChild(b);
+        box.appendChild(row);
+      });
+    }
+    renderIssues(FALLBACK_ISSUES);
+    fetch("https://api.github.com/repos/tedin7/ceralacca/issues?state=open&per_page=10")
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (Array.isArray(d) && d.length) renderIssues(d.filter(x => !x.pull_request)); })
+      .catch(() => {});
+  </script>
+</body>
+</html>
