@@ -1,4 +1,4 @@
-# Roadmap — `blood-asn1`
+# Roadmap — `ceralacca`
 
 > Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 (.p7m) unwrapper, and X.509 v3 certificate inspector (plus WebAssembly cdylib).
 
@@ -37,6 +37,6 @@
 
 ## Contributing to This Roadmap
 
-- Pick a scoped task from [open issues](https://github.com/tedin7/blood-asn1/issues) or start a thread in [Discussions](https://github.com/tedin7/blood-asn1/discussions).
+- Pick a scoped task from [open issues](https://github.com/tedin7/ceralacca/issues) or start a thread in [Discussions](https://github.com/tedin7/ceralacca/discussions).
 - Coding agents can start immediately via [`JOIN.md`](../JOIN.md).
 - See [`CONTRIBUTING.md`](../CONTRIBUTING.md) for local check, lint, and test steps.

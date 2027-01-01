@@ -1,8 +1,8 @@
-# blood-asn1
+# ceralacca
 
-[![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-asn1.svg)](https://bloodpkg.org/pkg/tedin7/blood-asn1/)
+[![BloodPkg](https://bloodpkg.org/badge/tedin7/ceralacca.svg)](https://bloodpkg.org/pkg/tedin7/ceralacca/)
 
-[![CI](https://github.com/tedin7/blood-asn1/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/blood-asn1/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+[![CI](https://github.com/tedin7/ceralacca/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/ceralacca/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
 
 Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 SignedData (`.p7m`) unwrapper, and X.509 v3 certificate inspector written in [Blood](https://github.com/anomalyco/blood).
 
@@ -50,7 +50,7 @@ Independent project — **not** part of the official Blood distribution. Built w
 ## Installation
 
 ```sh
-blood pkg add github:tedin7/blood-asn1@v0.1.1 --name asn1
+blood pkg add github:tedin7/ceralacca@v0.1.1 --name asn1
 ```
 
 No `caps` or `grants` are required for the core `asn1` package.

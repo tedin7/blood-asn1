@@ -1,6 +1,6 @@
-# Contributing to `blood-asn1`
+# Contributing to `ceralacca`
 
-Thanks for contributing to `blood-asn1`! Contributions from both humans and coding agents are welcome. For a fast agent-ready prompt, see [`JOIN.md`](JOIN.md).
+Thanks for contributing to `ceralacca`! Contributions from both humans and coding agents are welcome. For a fast agent-ready prompt, see [`JOIN.md`](JOIN.md).
 
 ## Requirements
 
