@@ -1,0 +1,37 @@
+# blood-asn1
+
+> Pure, bounded ASN.1 DER/BER TLV parser, Base64/PEM codec, CMS/PKCS#7 (.p7m) unwrapper, and X.509 v3 certificate inspector (plus WebAssembly cdylib).
+
+## Install
+
+- `blood pkg add github:tedin7/blood-asn1@v0.1.1 --name asn1`
+- Repository: https://github.com/tedin7/blood-asn1
+- Package name: `asn1`
+- Capabilities: caps: [] (zero unsafe, zero FFI, zero external deps; optional wasm_asn1 cdylib)
+- Toolchain verified: Blood 0.0.28
+
+## What It Does
+
+- Structural parsing & inspection verified against OpenSSL 3.5.9 fixtures with explicit disclaimer (no signature verification or OCSP/CRL).
+- Handles streaming indefinite-length BER `.p7m` envelopes emitted by Italian CAdES signers (Aruba, InfoCert, Namirial).
+- Strict bounds (`64 MiB` input, `64` nesting depth, `8` nested `.p7m` layers, `256` B OID, 64-bit definite lengths) and standalone `wasm_asn1` `cdylib`.
+
+## Key API
+
+- `parse_tlv` / `iter_children` / `decode_oid` / `decode_octet_string` / `decode_string` / `decode_time`.
+- `base64_decode` / `base64_encode` / `pem_decode` / `decode_to_der`.
+- `unwrap_p7m` / `unwrap_p7m_recursive` / `p7m_meta_to_json`.
+- `parse_x509` / `x509_to_json`.
+
+## Verification
+
+- `blood check --all-errors`, `blood lint`, `BLOOD_NO_VERDICT_CACHE=1 blood test`
+
+## Docs & Onboarding
+
+- [README](README.md): Overview, examples, and limits
+- [JOIN.md](JOIN.md): One-line coding-agent prompt and contributor quickstart
+- [docs/ROADMAP.md](docs/ROADMAP.md): Current capabilities and planned expansion
+- [CONTRIBUTING.md](CONTRIBUTING.md): Project layout, local checks, and PR checklist
+- [Issues](https://github.com/tedin7/blood-asn1/issues): Scoped `good first issue` and `help wanted` tasks
+- [Discussions](https://github.com/tedin7/blood-asn1/discussions): Design ideas and questions
